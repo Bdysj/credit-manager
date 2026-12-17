@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -458,6 +459,68 @@ func TestFilterModelDirectoryForKeyShapes(t *testing.T) {
 	}
 	if len(payload.Data) != 1 || payload.Data[0].ID != "gpt-4o" {
 		t.Fatalf("unmatched catalog = %#v", payload.Data)
+	}
+}
+
+// CLIProxyAPI sends Anthropic clients a list without "object" and renames
+// non-Claude models to claude-fable-5-dd-<reversed id>.
+func TestFilterModelDirectoryAnthropicList(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("CREDIT_MANAGER_TEST_PEPPERS", "active:0123456789abcdef0123456789abcdef")
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Keys.PepperEnv = "CREDIT_MANAGER_TEST_PEPPERS"
+	cfg.Keys.ActivePepperID = "active"
+	svc, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	defer svc.Close()
+
+	body := []byte(`{"data":[{"id":"claude-fable-5"},{"id":"claude-haiku-5-5"},{"id":"claude-fable-5-dd-los-1.6-tpg"},{"id":"claude-fable-5-dd-orp-3-inimeg"}],"first_id":"claude-fable-5","last_id":"claude-fable-5-dd-orp-3-inimeg","has_more":false}`)
+	for _, test := range []struct {
+		name    string
+		allowed []string
+		want    []string
+	}{
+		{"native and renamed", []string{"claude-haiku-5-5", "gpt-6.1-sol"}, []string{"claude-haiku-5-5", "claude-fable-5-dd-los-1.6-tpg"}},
+		{"renamed is not a Claude match", []string{"claude-*"}, []string{"claude-fable-5", "claude-haiku-5-5"}},
+		{"nothing allowed", []string{"missing"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filtered, changed, err := svc.FilterModelDirectoryForKey(ctx, body, store.PluginKey{AllowedModels: test.allowed})
+			if err != nil || !changed {
+				t.Fatalf("filter = %s changed=%t err=%v", filtered, changed, err)
+			}
+			var payload struct {
+				Data []struct {
+					ID string `json:"id"`
+				} `json:"data"`
+				FirstID string `json:"first_id"`
+				LastID  string `json:"last_id"`
+			}
+			if err := json.Unmarshal(filtered, &payload); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, item := range payload.Data {
+				got = append(got, item.ID)
+			}
+			first, last := "", ""
+			if len(test.want) > 0 {
+				first, last = test.want[0], test.want[len(test.want)-1]
+			}
+			if !slices.Equal(got, test.want) || payload.FirstID != first || payload.LastID != last {
+				t.Fatalf("filtered = %s, want %v", filtered, test.want)
+			}
+		})
+	}
+
+	if ids := svc.snapshotDirectoryIDs(); !slices.Equal(ids, []string{"claude-fable-5", "claude-haiku-5-5", "gemini-3-pro", "gpt-6.1-sol"}) {
+		t.Fatalf("remembered catalog = %v, want real IDs", ids)
+	}
+	if untouched, changed, err := svc.FilterModelDirectoryForKey(ctx, body, store.PluginKey{}); err != nil || changed || string(untouched) != string(body) {
+		t.Fatalf("unrestricted = %s changed=%t err=%v", untouched, changed, err)
 	}
 }
 

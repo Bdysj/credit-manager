@@ -206,3 +206,81 @@ func assertModelNames(t *testing.T, body []byte, want ...string) {
 		}
 	}
 }
+
+// Overlapping clients can send identical headers, so the Key must come from the
+// auth metadata the host forwards, not from matching headers.
+func TestModelDirectoryUsesForwardedAuthMetadata(t *testing.T) {
+	resetDirectoryIntents()
+	t.Cleanup(resetDirectoryIntents)
+	svc := newLifecycleTestService(t)
+	mint := func(label string, models ...string) string {
+		_, key, err := svc.MintKeyWithPolicy(context.Background(), service.MintKeyRequest{
+			CallerID: service.BootstrapCallerID, Label: label, QuotaMicroUSD: 1_000_000, AllowedModels: models,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key.Plaintext
+	}
+	claudeKey, gptKey, openKey := mint("claude-only", "claude-*"), mint("gpt-only", "gpt-4o"), mint("open")
+	catalog := []byte(`{"object":"list","data":[{"id":"claude-sonnet"},{"id":"gpt-4o"}]}`)
+	headers := http.Header{"User-Agent": {"same-client"}}
+
+	authMetadata := func(query url.Values) map[string]any {
+		raw, err := json.Marshal(pluginapi.FrontendAuthRequest{Method: http.MethodGet, Path: "/v1/models", Headers: headers, Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := authenticate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var env envelope
+		var auth pluginapi.FrontendAuthResponse
+		if err := json.Unmarshal(resp, &env); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(env.Result, &auth); err != nil || !auth.Authenticated {
+			t.Fatalf("auth = %+v err=%v", auth, err)
+		}
+		return map[string]any{frontendAuthMetadataKey: auth.Metadata}
+	}
+	// Authenticate every caller before any response is written.
+	cases := []struct {
+		name     string
+		metadata map[string]any
+		want     []string
+	}{
+		{"claude key", authMetadata(url.Values{"key": {claudeKey}}), []string{"claude-sonnet"}},
+		{"gpt key", authMetadata(url.Values{"key": {gptKey}}), []string{"gpt-4o"}},
+		{"unrestricted key", authMetadata(url.Values{"key": {openKey}}), []string{"claude-sonnet", "gpt-4o"}},
+		{"anonymous", authMetadata(nil), []string{"claude-sonnet", "gpt-4o"}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := json.Marshal(pluginapi.ResponseInterceptRequest{
+				RequestHeaders: headers, Body: catalog, StatusCode: http.StatusOK, Metadata: test.metadata,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := interceptModelDirectoryResponse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var env envelope
+			var out pluginapi.ResponseInterceptResponse
+			if err := json.Unmarshal(resp, &env); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(env.Result, &out); err != nil {
+				t.Fatal(err)
+			}
+			body := out.Body
+			if len(body) == 0 {
+				body = catalog
+			}
+			assertModelIDs(t, body, test.want...)
+		})
+	}
+}

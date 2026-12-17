@@ -29,10 +29,14 @@ func authenticate(raw []byte) ([]byte, error) {
 	// Key can call. Model execution stays exclusively Key-authenticated.
 	if publicModelDirectoryRequest(req.Method, req.Path) {
 		noteModelDirectoryAuth(req)
+		meta := map[string]string{"plugin": service.PluginID, "public_models": "true"}
+		if key, err := svc.LookupPluginKey(context.Background(), service.PluginKeyFromRequest(req.Headers, req.Query, req.Path)); err == nil {
+			meta[directoryKidMetadataKey] = key.Kid
+		}
 		return okEnvelope(pluginapi.FrontendAuthResponse{
 			Authenticated: true,
 			Principal:     "credit-manager:model-directory",
-			Metadata:      map[string]string{"plugin": service.PluginID, "public_models": "true"},
+			Metadata:      meta,
 		})
 	}
 	principal, meta, ok := svc.Authenticate(context.Background(), req.Headers, req.Query, req.Path)
@@ -178,7 +182,7 @@ func interceptModelDirectoryResponse(raw []byte) ([]byte, error) {
 	if !service.IsModelDirectoryBody(req.Body) {
 		return okEnvelope(pluginapi.ResponseInterceptResponse{})
 	}
-	key := modelDirectoryKey(context.Background(), req.RequestHeaders)
+	key := modelDirectoryKey(context.Background(), req.RequestHeaders, req.Metadata)
 	filtered, changed, err := svc.FilterModelDirectoryForKey(context.Background(), req.Body, key)
 	if err != nil {
 		return nil, err

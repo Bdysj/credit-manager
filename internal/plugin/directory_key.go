@@ -19,11 +19,17 @@ import (
 const (
 	directoryIntentTTL  = 5 * time.Second
 	maxDirectoryIntents = 256
+
+	// CLIProxyAPI hands the frontend auth metadata of a model-list request to the
+	// response interceptor under this key. Hosts that predate it omit the key.
+	frontendAuthMetadataKey = "frontend_auth_metadata"
+	directoryKidMetadataKey = "kid"
 )
 
 // directoryIntent remembers a model-list authentication that carried its Key
 // only in the query string. The response interceptor sees headers, not the URL.
-// Header credentials are resolved directly and are not queued.
+// Header credentials are resolved directly and are not queued. This is only a
+// fallback for hosts that do not forward frontend auth metadata.
 //
 // Anonymous directory requests are queued too. A response is trimmed only when
 // exactly one intent matches its headers, so overlapping clients fail open
@@ -64,10 +70,19 @@ func directoryKeyFromQuery(req pluginapi.FrontendAuthRequest) (store.PluginKey, 
 	return directoryFilterKey(key), true
 }
 
-func modelDirectoryKey(ctx context.Context, headers http.Header) store.PluginKey {
+func modelDirectoryKey(ctx context.Context, headers http.Header, metadata map[string]any) store.PluginKey {
 	svc := service.Current()
 	if svc == nil {
 		return store.PluginKey{}
+	}
+	if auth, ok := metadata[frontendAuthMetadataKey].(map[string]any); ok {
+		kid, _ := auth[directoryKidMetadataKey].(string)
+		if kid == "" {
+			return store.PluginKey{} // anonymous or unverified caller
+		}
+		if key, err := svc.LookupDirectoryKey(ctx, kid); err == nil {
+			return key
+		}
 	}
 	if raw := service.PluginKeyFromRequest(headers, nil, ""); raw != "" {
 		key, err := svc.LookupPluginKey(ctx, raw)

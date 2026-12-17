@@ -74,6 +74,12 @@ func (s *Service) LookupPluginKey(ctx context.Context, raw string) (store.Plugin
 	return key, nil
 }
 
+// LookupDirectoryKey returns the policy of a Key that the host already
+// authenticated for this model-list request, identified by its public kid.
+func (s *Service) LookupDirectoryKey(ctx context.Context, kid string) (store.PluginKey, error) {
+	return s.store.GetPluginKeyByKid(ctx, kid)
+}
+
 func (s *Service) LookupPluginKeyFromHeaders(ctx context.Context, headers http.Header, query url.Values) (store.PluginKey, error) {
 	return s.LookupPluginKey(ctx, PluginKeyFromRequest(headers, query, ""))
 }

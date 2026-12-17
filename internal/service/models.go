@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/yuluo688/credit-manager/internal/store"
 )
+
+// cloakedModelPrefix marks non-Claude models in CLIProxyAPI's Anthropic model
+// list: the prefix is followed by the real ID with its characters reversed.
+const cloakedModelPrefix = "claude-fable-5-dd-"
 
 func (s *Service) ModelDisabled(ctx context.Context, model string) (bool, error) {
 	if s == nil || s.store == nil {
@@ -90,7 +95,8 @@ func (s *Service) FilterModelDirectoryForKey(ctx context.Context, body []byte, k
 	return s.filterModelDirectory(ctx, body, key)
 }
 
-// IsModelDirectoryBody reports whether body is an OpenAI, Gemini, or Codex model list.
+// IsModelDirectoryBody reports whether body is an OpenAI, Anthropic, Gemini, or
+// Codex model list.
 func IsModelDirectoryBody(body []byte) bool {
 	root, ok := decodeModelDirectory(body)
 	return ok && looksLikeModelDirectory(root)
@@ -134,6 +140,7 @@ func (s *Service) filterModelDirectory(ctx context.Context, body []byte, key sto
 	if !changed {
 		return body, false, nil
 	}
+	updateDirectoryCursors(root)
 	out, err := json.Marshal(root)
 	if err != nil {
 		return nil, false, err
@@ -157,12 +164,43 @@ func looksLikeModelDirectory(root map[string]any) bool {
 	if obj, _ := root["object"].(string); obj == "list" {
 		return true
 	}
+	// Anthropic lists have no "object" field; they are {data, has_more, first_id, last_id}.
+	if _, isList := root["data"].([]any); isList {
+		_, hasFirst := root["first_id"]
+		_, hasLast := root["last_id"]
+		if hasFirst && hasLast {
+			return true
+		}
+	}
 	if _, hasModels := root["models"]; hasModels {
 		if _, hasChoices := root["choices"]; !hasChoices {
 			return true
 		}
 	}
 	return false
+}
+
+// updateDirectoryCursors keeps Anthropic's first_id and last_id on entries that
+// survived filtering, so they cannot reveal a removed model.
+func updateDirectoryCursors(root map[string]any) {
+	items, isList := root["data"].([]any)
+	if !isList {
+		return
+	}
+	cursor := func(index int) string {
+		if len(items) == 0 {
+			return ""
+		}
+		entry, _ := items[index].(map[string]any)
+		id, _ := entry["id"].(string)
+		return id
+	}
+	if _, exists := root["first_id"]; exists {
+		root["first_id"] = cursor(0)
+	}
+	if _, exists := root["last_id"]; exists {
+		root["last_id"] = cursor(len(items) - 1)
+	}
 }
 
 // directoryModelVisible reports whether this key may call id.
@@ -217,5 +255,17 @@ func modelIDFromEntry(item any) string {
 func normalizeModelListID(id string) string {
 	id = strings.TrimSpace(id)
 	id = strings.TrimPrefix(id, "models/")
-	return strings.TrimSpace(id)
+	return uncloakModelID(strings.TrimSpace(id))
+}
+
+// uncloakModelID restores the real ID of a model renamed for Anthropic clients.
+// Allowlists, pricing rules, and the remembered catalog all use real IDs.
+func uncloakModelID(id string) string {
+	encoded, cloaked := strings.CutPrefix(id, cloakedModelPrefix)
+	if !cloaked || encoded == "" {
+		return id
+	}
+	runes := []rune(encoded)
+	slices.Reverse(runes)
+	return string(runes)
 }
