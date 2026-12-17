@@ -468,6 +468,16 @@ func usageReportedTotalSQL(prefix string) string {
 		prefix + "cached_tokens END"
 }
 
+// usageInputTotalSQL normalizes input for display without changing raw usage
+// or billing. Official totals include cached input; reasoning is already a
+// subset of output and must not be subtracted a second time.
+func usageInputTotalSQL(prefix string) string {
+	read := "CASE WHEN " + prefix + "cache_read_tokens > 0 THEN " + prefix + "cache_read_tokens ELSE " + prefix + "cached_tokens END"
+	cache := "(" + read + ") + " + prefix + "cache_creation_tokens"
+	return "CASE WHEN " + prefix + "total_tokens > 0 THEN MAX(0, " + prefix + "total_tokens - " + prefix + "output_tokens) ELSE MAX(" + prefix + "input_tokens, " + cache + ", " +
+		"CASE WHEN LOWER(" + prefix + "model) LIKE '%claude%' OR LOWER(COALESCE(" + prefix + "auth_provider, '')) IN ('claude', 'anthropic') THEN " + prefix + "input_tokens + " + cache + " ELSE " + prefix + "input_tokens END) END"
+}
+
 func usageWhere(filter UsageFilter, alias string) (string, []any) {
 	prefix := ""
 	if strings.TrimSpace(alias) != "" {
@@ -555,25 +565,31 @@ func usageWhere(filter UsageFilter, alias string) (string, []any) {
 }
 
 type UsageKeySummary struct {
-	Label        string         `json:"label"`
-	RequestCount int64          `json:"request_count"`
-	CostMicroUSD money.MicroUSD `json:"cost_micro_usd"`
-	InputTokens  int64          `json:"input_tokens"`
-	OutputTokens int64          `json:"output_tokens"`
+	Label               string         `json:"label"`
+	RequestCount        int64          `json:"request_count"`
+	CostMicroUSD        money.MicroUSD `json:"cost_micro_usd"`
+	InputTokens         int64          `json:"input_tokens"`
+	OutputTokens        int64          `json:"output_tokens"`
+	InputTotalTokens    int64          `json:"input_total_tokens"`
+	CacheReadTokens     int64          `json:"cache_read_tokens"`
+	CacheCreationTokens int64          `json:"cache_creation_tokens"`
+	TotalTokens         int64          `json:"total_tokens"`
 }
 
 type UsageModelSummary struct {
-	Model              string         `json:"model"`
-	RequestCount       int64          `json:"request_count"`
-	CostMicroUSD       money.MicroUSD `json:"cost_micro_usd"`
-	InputTokens        int64          `json:"input_tokens"`
-	OutputTokens       int64          `json:"output_tokens"`
-	TotalTokens        int64          `json:"total_tokens"`
-	CacheReadTokens    int64          `json:"cache_read_tokens"`
-	AvgTokensPerSecond *float64       `json:"avg_tokens_per_second,omitempty"`
-	CacheRelatedTokens int64          `json:"cache_related_tokens"`
-	TPSSum             float64        `json:"tps_sum"`
-	TPSCount           int64          `json:"tps_count"`
+	Model               string         `json:"model"`
+	RequestCount        int64          `json:"request_count"`
+	CostMicroUSD        money.MicroUSD `json:"cost_micro_usd"`
+	InputTokens         int64          `json:"input_tokens"`
+	OutputTokens        int64          `json:"output_tokens"`
+	TotalTokens         int64          `json:"total_tokens"`
+	CacheReadTokens     int64          `json:"cache_read_tokens"`
+	AvgTokensPerSecond  *float64       `json:"avg_tokens_per_second,omitempty"`
+	CacheRelatedTokens  int64          `json:"cache_related_tokens"`
+	TPSSum              float64        `json:"tps_sum"`
+	TPSCount            int64          `json:"tps_count"`
+	InputTotalTokens    int64          `json:"input_total_tokens"`
+	CacheCreationTokens int64          `json:"cache_creation_tokens"`
 }
 
 // UsageDailySummary is a UTC calendar-day usage rollup for dashboard trends.
@@ -585,6 +601,8 @@ type UsageDailySummary struct {
 	CacheReadTokens     int64          `json:"cache_read_tokens"`
 	CacheCreationTokens int64          `json:"cache_creation_tokens"`
 	CostMicroUSD        money.MicroUSD `json:"cost_micro_usd"`
+	InputTotalTokens    int64          `json:"input_total_tokens"`
+	CacheRelatedTokens  int64          `json:"cache_related_tokens"`
 }
 
 type UsageOverviewSummary struct {
@@ -604,6 +622,7 @@ type UsageFilteredSummary struct {
 	CacheCreationTokens int64          `json:"cache_creation_tokens"`
 	TotalTokens         int64          `json:"total_tokens"`
 	CostMicroUSD        money.MicroUSD `json:"cost_micro_usd"`
+	InputTotalTokens    int64          `json:"input_total_tokens"`
 }
 
 type UsageTokenTrendPoint struct {
@@ -629,7 +648,8 @@ func (s *Store) SummarizeUsageFiltered(ctx context.Context, filter UsageFilter) 
 		COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cached_tokens), 0),
 		COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0),
 		COALESCE(SUM(` + usageReportedTotalSQL("") + `), 0),
-		COALESCE(SUM(cost_micro_usd), 0)
+		COALESCE(SUM(cost_micro_usd), 0),
+		COALESCE(SUM(` + usageInputTotalSQL("u.") + `), 0)
 	FROM usage_ledger u`
 	where, args := usageWhere(filter, "u")
 	if where != "" {
@@ -639,6 +659,7 @@ func (s *Store) SummarizeUsageFiltered(ctx context.Context, filter UsageFilter) 
 	if err := s.db.QueryRowContext(ctx, query, args...).Scan(
 		&summary.RequestCount, &summary.InputTokens, &summary.OutputTokens, &summary.ReasoningTokens,
 		&summary.CachedTokens, &summary.CacheReadTokens, &summary.CacheCreationTokens, &summary.TotalTokens, &summary.CostMicroUSD,
+		&summary.InputTotalTokens,
 	); err != nil {
 		return UsageFilteredSummary{}, fmt.Errorf("summarize filtered usage: %w", err)
 	}
@@ -680,7 +701,10 @@ func (s *Store) SummarizeUsageByKeyFiltered(ctx context.Context, filter UsageFil
 	query := `
 SELECT COALESCE(k.label, ''),
 	COUNT(1), COALESCE(SUM(u.cost_micro_usd), 0),
-	COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0)
+	COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0),
+	COALESCE(SUM(` + usageInputTotalSQL("u.") + `), 0),
+	COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_creation_tokens), 0),
+	COALESCE(SUM(` + usageReportedTotalSQL("u.") + `), 0)
 FROM usage_ledger u
 LEFT JOIN plugin_keys k ON k.id = u.plugin_key_id`
 	where, args := usageWhere(filter, "u")
@@ -698,7 +722,7 @@ ORDER BY COALESCE(SUM(u.cost_micro_usd), 0) DESC, COUNT(1) DESC`
 	for rows.Next() {
 		var item UsageKeySummary
 		if err := rows.Scan(&item.Label, &item.RequestCount, &item.CostMicroUSD,
-			&item.InputTokens, &item.OutputTokens); err != nil {
+			&item.InputTokens, &item.OutputTokens, &item.InputTotalTokens, &item.CacheReadTokens, &item.CacheCreationTokens, &item.TotalTokens); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -719,7 +743,8 @@ func (s *Store) SummarizeUsageByModelFiltered(ctx context.Context, filter UsageF
 	AVG(CASE WHEN u.tokens_per_second IS NOT NULL AND u.tokens_per_second > 0 THEN u.tokens_per_second END),
 	COALESCE(SUM(` + usageCacheRelatedSQL + `), 0),
 	COALESCE(SUM(CASE WHEN u.tokens_per_second > 0 THEN u.tokens_per_second ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN u.tokens_per_second > 0 THEN 1 ELSE 0 END), 0)
+	COALESCE(SUM(CASE WHEN u.tokens_per_second > 0 THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(` + usageInputTotalSQL("u.") + `), 0), COALESCE(SUM(u.cache_creation_tokens), 0)
 FROM usage_ledger u`
 	where, args := usageWhere(filter, "u")
 	if where != "" {
@@ -735,7 +760,7 @@ FROM usage_ledger u`
 	for rows.Next() {
 		var item UsageModelSummary
 		var avgTPS sql.NullFloat64
-		if err := rows.Scan(&item.Model, &item.RequestCount, &item.CostMicroUSD, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.CacheReadTokens, &avgTPS, &item.CacheRelatedTokens, &item.TPSSum, &item.TPSCount); err != nil {
+		if err := rows.Scan(&item.Model, &item.RequestCount, &item.CostMicroUSD, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.CacheReadTokens, &avgTPS, &item.CacheRelatedTokens, &item.TPSSum, &item.TPSCount, &item.InputTotalTokens, &item.CacheCreationTokens); err != nil {
 			return nil, err
 		}
 		if avgTPS.Valid {
@@ -797,7 +822,7 @@ func (s *Store) SummarizeUsageTrendFiltered(ctx context.Context, filter UsageFil
 	query := `SELECT strftime('` + usageTrendLayout(grain) + `', u.created_at_unix_ms / 1000, 'unixepoch') AS bucket,
 		COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.cached_tokens), 0),
 		COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_creation_tokens), 0),
-		COALESCE(SUM(u.cost_micro_usd), 0)
+		COALESCE(SUM(u.cost_micro_usd), 0), COALESCE(SUM(` + usageInputTotalSQL("u.") + `), 0)
 	FROM usage_ledger u`
 	where, args := usageWhere(filter, "u")
 	if where != "" {
@@ -812,9 +837,10 @@ func (s *Store) SummarizeUsageTrendFiltered(ctx context.Context, filter UsageFil
 	var out []UsageDailySummary
 	for rows.Next() {
 		var item UsageDailySummary
-		if err := rows.Scan(&item.Date, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.CacheReadTokens, &item.CacheCreationTokens, &item.CostMicroUSD); err != nil {
+		if err := rows.Scan(&item.Date, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.CacheReadTokens, &item.CacheCreationTokens, &item.CostMicroUSD, &item.InputTotalTokens); err != nil {
 			return nil, err
 		}
+		item.CacheRelatedTokens = item.InputTotalTokens
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -834,6 +860,7 @@ type UsageTrendBucket struct {
 	CacheRelatedTokens  int64          `json:"cache_related_tokens"`
 	TotalTokens         int64          `json:"total_tokens"`
 	CostMicroUSD        money.MicroUSD `json:"cost_micro_usd"`
+	InputTotalTokens    int64          `json:"input_total_tokens"`
 }
 
 // SummarizeUsageHourlyBuckets aggregates every matching ledger row (no Limit)
@@ -848,7 +875,7 @@ func (s *Store) SummarizeUsageHourlyBuckets(ctx context.Context, filter UsageFil
 		COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.cached_tokens), 0),
 		COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_creation_tokens), 0),
 		COALESCE(SUM(` + cacheRelated + `), 0), COALESCE(SUM(` + usageReportedTotalSQL("u.") + `), 0),
-		COALESCE(SUM(u.cost_micro_usd), 0)
+		COALESCE(SUM(u.cost_micro_usd), 0), COALESCE(SUM(` + usageInputTotalSQL("u.") + `), 0)
 	FROM usage_ledger u`
 	args := []any{offsetMS}
 	where, whereArgs := usageWhere(filter, "u")
@@ -866,7 +893,7 @@ func (s *Store) SummarizeUsageHourlyBuckets(ctx context.Context, filter UsageFil
 	for rows.Next() {
 		var item UsageTrendBucket
 		var bucket int64
-		if err := rows.Scan(&bucket, &item.RequestCount, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.CacheReadTokens, &item.CacheCreationTokens, &item.CacheRelatedTokens, &item.TotalTokens, &item.CostMicroUSD); err != nil {
+		if err := rows.Scan(&bucket, &item.RequestCount, &item.InputTokens, &item.OutputTokens, &item.CachedTokens, &item.CacheReadTokens, &item.CacheCreationTokens, &item.CacheRelatedTokens, &item.TotalTokens, &item.CostMicroUSD, &item.InputTotalTokens); err != nil {
 			return nil, err
 		}
 		item.StartUnixMS = bucket*3600000 - offsetMS
@@ -876,4 +903,4 @@ func (s *Store) SummarizeUsageHourlyBuckets(ctx context.Context, filter UsageFil
 }
 
 // usageCacheRelatedSQL mirrors console.js usageCacheRelated for alias "u".
-const usageCacheRelatedSQL = "CASE WHEN u.input_tokens > 0 THEN u.input_tokens ELSE (CASE WHEN u.cache_read_tokens > 0 THEN u.cache_read_tokens ELSE u.cached_tokens END) + u.cache_creation_tokens END"
+var usageCacheRelatedSQL = usageInputTotalSQL("u.")

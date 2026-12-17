@@ -2326,9 +2326,13 @@
   }
 
   function usageCacheRelated(item) {
+    if (item.input_total_tokens != null) return Math.max(0, Number(item.input_total_tokens));
     const input = Number(item.input_tokens || 0);
-    if (input > 0) return input;
-    return Number(item.cache_read_tokens || item.cached_tokens || 0) + Number(item.cache_creation_tokens || 0);
+    const cache = Number(item.cache_read_tokens || item.cached_tokens || 0) + Number(item.cache_creation_tokens || 0);
+    const reported = Number(item.total_tokens || 0);
+    if (reported > 0) return Math.max(0, reported - Number(item.output_tokens || 0));
+    return /claude|anthropic/i.test(String(item.model || '') + ' ' + String(item.auth_provider || ''))
+      ? Math.max(0, input + cache) : Math.max(0, input, cache);
   }
 
   function disposeOverviewChart(id) {
@@ -2659,7 +2663,7 @@
         tokens: 0,
         cost: 0,
       };
-      current.input += Number(item.input_tokens || 0);
+      current.input += usageCacheRelated(item);
       current.output += Number(item.output_tokens || 0);
       current.cacheRead += Number(item.cache_read_tokens || 0);
       current.cacheRelated += item._bucket ? Number(item.cache_related_tokens || 0) : usageCacheRelated(item);
@@ -2821,7 +2825,7 @@
     const totalCacheRelated = points.reduce((sum, point) => sum + point.cacheRelated, 0);
     const avgHit = totalCacheRelated > 0 ? totalCacheRead / totalCacheRelated * 100 : 0;
     $('overviewTrendTotal').innerHTML = points.length
-      ? trendMetric('入', formatTokens(totalInput), ct.input, tokenTitle(totalInput), '输入') +
+      ? trendMetric('入（含缓存）', formatTokens(totalInput), ct.input, tokenTitle(totalInput), '输入') +
         trendMetric('出', formatTokens(totalOutput), ct.output, tokenTitle(totalOutput), '输出') +
         trendMetric('缓存', formatTokens(totalCacheRead), ct.cache, tokenTitle(totalCacheRead), '缓存读取') +
         (totalCacheRelated > 0 ? trendMetric('命中', avgHit.toFixed(1) + '%', ct.hit, '', '缓存命中率', true) : '')
@@ -2839,7 +2843,7 @@
       series: [
         {
           key: 'input',
-          label: '输入',
+          label: '输入（含缓存）',
           color: ct.input,
           format: value => formatTokens(value) + ' Token',
         },
@@ -4920,8 +4924,11 @@
       label: x.Label || x.label || '历史密钥',
       req: x.RequestCount || x.request_count || 0,
       cost: x.CostMicroUSD || x.cost_micro_usd || 0,
-      inn: x.InputTokens || x.input_tokens || 0,
+      inn: x.input_total_tokens != null ? Number(x.input_total_tokens) : usageCacheRelated(x),
       out: x.OutputTokens || x.output_tokens || 0,
+      cacheRead: Number(x.cache_read_tokens || 0),
+      cacheWrite: Number(x.cache_creation_tokens || 0),
+      total: Number(x.total_tokens || 0),
     };
   }
   function normModelSum(x) {
@@ -4929,8 +4936,11 @@
       model: x.Model || x.model,
       req: x.RequestCount || x.request_count || 0,
       cost: x.CostMicroUSD || x.cost_micro_usd || 0,
-      inn: x.InputTokens || x.input_tokens || 0,
+      inn: x.input_total_tokens != null ? Number(x.input_total_tokens) : usageCacheRelated(x),
       out: x.OutputTokens || x.output_tokens || 0,
+      cacheRead: Number(x.cache_read_tokens || 0),
+      cacheWrite: Number(x.cache_creation_tokens || 0),
+      total: Number(x.total_tokens || 0),
     };
   }
 
@@ -4958,11 +4968,17 @@
     const totalCost = byKey.reduce((sum, item) => sum + Number(item.cost || 0), 0);
     const totalInput = byKey.reduce((sum, item) => sum + Number(item.inn || 0), 0);
     const totalOutput = byKey.reduce((sum, item) => sum + Number(item.out || 0), 0);
+    const totalCacheRead = byKey.reduce((sum, item) => sum + item.cacheRead, 0);
+    const totalCacheWrite = byKey.reduce((sum, item) => sum + item.cacheWrite, 0);
+    const totalTokens = byKey.reduce((sum, item) => sum + item.total, 0);
     $('usageStats').innerHTML = [
       ['activity', '请求数', totalRequests],
       ['coin', '费用', formatMoney(totalCost)],
-      ['trend', '输入 Token', formatTokens(totalInput)],
+      ['trend', '输入 Token（含缓存）', formatTokens(totalInput)],
       ['layers', '输出 Token', formatTokens(totalOutput)],
+      ['layers', '缓存读取 Token', formatTokens(totalCacheRead)],
+      ['layers', '缓存写入 Token', formatTokens(totalCacheWrite)],
+      ['layers', '总 Token', formatTokens(totalTokens)],
     ].map(([icon, k, v]) => '<div class="stat"><div class="k"><span class="stat-icon" aria-hidden="true">'+uiIcon(icon)+'</span>'+esc(k)+'</div><div class="v">'+esc(v)+'</div></div>').join('');
     $('usageByKeyCount').textContent = byKey.length ? byKey.length.toLocaleString() : '';
     $('usageByModelCount').textContent = byModel.length ? byModel.length.toLocaleString() : '';
@@ -4980,11 +4996,11 @@
     if (filter.min_tokens || filter.max_tokens) filterLabels.push('Token 范围');
     $('usageFilterState').textContent = filterLabels.length ? filterLabels.join(' · ') : '今日';
 
-    $('usageByKey').innerHTML = byKey.length ? '<div class="table-scroll"><table><thead><tr><th>密钥</th><th>请求数</th><th>费用</th><th>输入 / 输出</th></tr></thead><tbody>' +
-      byKey.map(x => '<tr><td><div><strong>'+esc(x.label||'(无标签)')+'</strong></div></td><td>'+esc(x.req)+'</td><td title="'+esc(moneyTitle(x.cost))+'">'+esc(formatMoney(x.cost))+'</td><td title="'+esc(tokenTitle(x.inn)+' / '+tokenTitle(x.out))+'">'+esc(formatTokens(x.inn))+' / '+esc(formatTokens(x.out))+'</td></tr>').join('') +
+    $('usageByKey').innerHTML = byKey.length ? '<div class="table-scroll"><table><thead><tr><th>密钥</th><th>请求数</th><th>费用</th><th>输入（含缓存） / 输出</th><th>缓存读 / 写</th><th>总 Token</th></tr></thead><tbody>' +
+      byKey.map(x => '<tr><td><div><strong>'+esc(x.label||'(无标签)')+'</strong></div></td><td>'+esc(x.req)+'</td><td title="'+esc(moneyTitle(x.cost))+'">'+esc(formatMoney(x.cost))+'</td><td title="'+esc(tokenTitle(x.inn)+' / '+tokenTitle(x.out))+'">'+esc(formatTokens(x.inn))+' / '+esc(formatTokens(x.out))+'</td><td>'+esc(formatTokens(x.cacheRead))+' / '+esc(formatTokens(x.cacheWrite))+'</td><td>'+esc(formatTokens(x.total))+'</td></tr>').join('') +
       '</tbody></table></div>' : emptyState('暂无数据');
-    $('usageByModel').innerHTML = byModel.length ? '<div class="table-scroll"><table><thead><tr><th>模型</th><th>请求数</th><th>费用</th><th>输入 / 输出</th></tr></thead><tbody>' +
-      byModel.map(x => '<tr><td class="mono">'+esc(x.model)+'</td><td>'+esc(x.req)+'</td><td title="'+esc(moneyTitle(x.cost))+'">'+esc(formatMoney(x.cost))+'</td><td title="'+esc(tokenTitle(x.inn)+' / '+tokenTitle(x.out))+'">'+esc(formatTokens(x.inn))+' / '+esc(formatTokens(x.out))+'</td></tr>').join('') +
+    $('usageByModel').innerHTML = byModel.length ? '<div class="table-scroll"><table><thead><tr><th>模型</th><th>请求数</th><th>费用</th><th>输入（含缓存） / 输出</th><th>缓存读 / 写</th><th>总 Token</th></tr></thead><tbody>' +
+      byModel.map(x => '<tr><td class="mono">'+esc(x.model)+'</td><td>'+esc(x.req)+'</td><td title="'+esc(moneyTitle(x.cost))+'">'+esc(formatMoney(x.cost))+'</td><td title="'+esc(tokenTitle(x.inn)+' / '+tokenTitle(x.out))+'">'+esc(formatTokens(x.inn))+' / '+esc(formatTokens(x.out))+'</td><td>'+esc(formatTokens(x.cacheRead))+' / '+esc(formatTokens(x.cacheWrite))+'</td><td>'+esc(formatTokens(x.total))+'</td></tr>').join('') +
       '</tbody></table></div>' : emptyState('暂无数据');
     const formatOptional = (value, formatter) => value == null || value === '' ? '—' : formatter(value);
     const formatMilliseconds = value => formatOptional(value, v => {
@@ -5064,13 +5080,13 @@
       return '<td class="mono model" title="'+esc(title)+'"><div class="usage-model-request">'+esc(model)+'</div><div class="usage-model-upstream">&#8627; '+esc(t('上游响应'))+': '+esc(upstream)+' <span class="badge '+badgeClass+' upstream-model-mismatch">'+esc(label)+'</span></div></td>';
     };
 
-    $('usageRecent').innerHTML = items.length ? '<div class="table-scroll"><table class="usage-table"><thead><tr><th>时间</th><th>账号</th><th>模型</th><th>来源</th><th>执行器</th><th>结果</th><th>首字延迟</th><th>生成时间</th><th>TPS</th><th>思考强度</th><th>输入</th><th>输出</th><th>思考</th><th>缓存读</th><th>缓存写</th><th>总 Token</th><th>缓存命中</th><th>费用</th></tr></thead><tbody>' +
+    $('usageRecent').innerHTML = items.length ? '<div class="table-scroll"><table class="usage-table"><thead><tr><th>时间</th><th>账号</th><th>模型</th><th>来源</th><th>执行器</th><th>结果</th><th>首字延迟</th><th>生成时间</th><th>TPS</th><th>思考强度</th><th>输入（含缓存）</th><th>输出</th><th>思考</th><th>缓存读</th><th>缓存写</th><th>总 Token</th><th>缓存命中</th><th>费用</th></tr></thead><tbody>' +
       items.map(u => {
         const settledCost = u.cost_micro_usd;
         const cell = (value) => '<td title="'+esc(tokenTitle(value))+'">'+esc(formatTokens(value))+'</td>';
         return '<tr><td class="mono" title="'+esc(u.created_at)+'">'+esc(formatDateTime(u.created_at))+'</td>'+usageAuthCell(u)+
           usageModelCell(u)+'<td>'+esc(u.source || '—')+'</td><td class="mono">'+esc(u.executor_type || '—')+'</td>'+usageResultCell(u)+'<td>'+esc(formatMilliseconds(u.first_token_latency_ms))+'</td><td>'+esc(formatMilliseconds(u.generation_duration_ms))+'</td><td>'+esc(formatTPS(u.tokens_per_second))+'</td><td>'+esc(u.thinking_intensity || '—')+'</td>'+
-          cell(u.input_tokens || 0)+cell(u.output_tokens || 0)+cell(u.reasoning_tokens || 0)+cell(u.cache_read_tokens || 0)+cell(u.cache_creation_tokens || 0)+cell(totalUsageTokens(u))+
+          cell(usageCacheRelated(u))+cell(u.output_tokens || 0)+cell(u.reasoning_tokens || 0)+cell(u.cache_read_tokens || 0)+cell(u.cache_creation_tokens || 0)+cell(totalUsageTokens(u))+
           '<td>'+esc(cacheHit(u))+'</td><td title="'+esc(moneyTitle(settledCost))+'">'+esc(formatMoney(settledCost))+'</td></tr>';
       }).join('') + '</tbody></table></div>' : emptyState('暂无数据');
     renderUsagePagination(pageData);

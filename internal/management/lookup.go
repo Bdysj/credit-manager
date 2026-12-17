@@ -165,6 +165,7 @@ func lookupUsageSummaryView(summary store.UsageFilteredSummary) map[string]any {
 	return map[string]any{
 		"request_count":         summary.RequestCount,
 		"input_tokens":          summary.InputTokens,
+		"input_total_tokens":    summary.InputTotalTokens,
 		"output_tokens":         summary.OutputTokens,
 		"reasoning_tokens":      summary.ReasoningTokens,
 		"cached_tokens":         summary.CachedTokens,
@@ -219,6 +220,7 @@ func publicUsageView(entry store.UsageEntry) map[string]any {
 		"upstream_model_mismatch":  upstreamModelMismatch,
 		"upstream_model_variant":   store.UpstreamResponseModelLikelyVariant(entry.Model, entry.UpstreamResponseModel),
 		"input_tokens":             entry.Usage.Input,
+		"input_total_tokens":       money.DisplayInputTotal(entry.Usage, entry.Model, entry.Auth.Provider),
 		"output_tokens":            entry.Usage.Output,
 		"reasoning_tokens":         entry.Usage.Reasoning,
 		"cached_tokens":            entry.Usage.Cached,
