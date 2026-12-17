@@ -2,7 +2,10 @@
 
 **Per-Key billing, spend limits, and concurrency control for CLIProxyAPI: give every user their own `tk-...` Key, and over-limit requests are rejected before they reach the upstream.**
 
-[中文文档](README.md) | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [Repository](https://github.com/yuluo688/credit-manager) | [Download latest release](https://github.com/yuluo688/credit-manager/releases/latest)
+[中文文档](README.md) | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [Repository](https://github.com/Bdysj/credit-manager) | [Download latest release](https://github.com/Bdysj/credit-manager/releases/latest)
+
+> Maintained by Bdysj, based on [yuluo688/credit-manager](https://github.com/yuluo688/credit-manager) v1.10.1. See [MAINTENANCE.md](MAINTENANCE.md) (Chinese) for changes and the release process.
+
 
 ![Management console tour](docs/images/en-tour.gif)
 
@@ -17,7 +20,7 @@
 
 ## Quick Start in 3 Steps
 
-1. **Download** `credit-manager_<version>_<goos>_<goarch>.zip` for your host from [Releases](https://github.com/yuluo688/credit-manager/releases/latest) (`linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, `windows_amd64`). Unzip the `credit-manager.so` / `.dylib` / `.dll` into CLIProxyAPI's `plugins/<goos>/<goarch>/` directory, e.g. `plugins/linux/amd64/credit-manager.so`.
+1. **Download** `credit-manager_<version>_<goos>_<goarch>.zip` for your host from [Releases](https://github.com/Bdysj/credit-manager/releases/latest) (`linux_amd64` only; build other platforms yourself). Unzip the `credit-manager.so` / `.dylib` / `.dll` into CLIProxyAPI's `plugins/<goos>/<goarch>/` directory, e.g. `plugins/linux/amd64/credit-manager.so`.
 2. **Enable** the plugin in CLIProxyAPI's `config.yaml` and restart the host (or enable it in the host's Plugin Management):
 
    ```yaml

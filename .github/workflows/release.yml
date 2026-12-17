@@ -1,134 +1,57 @@
-name: Release CPA Plugin
+name: Release
 
+# Publish with: git tag v<PluginVersion> && git push origin v<PluginVersion>
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            goos: linux
-            goarch: amd64
-            library: credit-manager.so
-          - runner: ubuntu-24.04-arm
-            goos: linux
-            goarch: arm64
-            library: credit-manager.so
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            library: credit-manager.dylib
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
-            library: credit-manager.dylib
-          - runner: windows-latest
-            goos: windows
-            goarch: amd64
-            library: credit-manager.dll
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
+    # Debian 12 matches the CLIProxyAPI image, so the library never needs a newer glibc.
+    container: golang:1.27-bookworm
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - name: Build Unix dynamic library
-        if: matrix.goos != 'windows'
-        shell: bash
-        env:
-          # amd64 must stay on the v1 baseline. GOAMD64 only affects the Go
-          # compiler. x_cgo_sigaction is C, compiled by the runner's GCC, which
-          # may default to x86-64-v3 and emit BMI2 (shlx) into cgo startup.
-          # That SIGILLs on CPUs without AVX2/BMI2, such as Ivy Bridge.
-          # Setting CGO_CFLAGS replaces Go's default "-O2 -g", so keep both.
-          GOAMD64: ${{ matrix.goarch == 'amd64' && 'v1' || '' }}
-          CGO_CFLAGS: ${{ matrix.goarch == 'amd64' && '-O2 -g -march=x86-64' || '' }}
-          CGO_CXXFLAGS: ${{ matrix.goarch == 'amd64' && '-O2 -g -march=x86-64' || '' }}
+      - name: Check tag matches PluginVersion
         run: |
           set -euo pipefail
-          mkdir -p dist
-          CGO_ENABLED=1 go build -buildmode=c-shared -o "dist/${{ matrix.library }}" .
-          if [ "${{ matrix.goos }}" = "linux" ] && [ "${{ matrix.goarch }}" = "amd64" ]; then
-            section="$(objdump -d --no-show-raw-insn "dist/${{ matrix.library }}" | sed -n '/<x_cgo_sigaction>:/,/^$/p')"
-            test -n "$section"
-            if printf '%s\n' "$section" | grep -qE '\b(shlx|mulx|andn|bzhi|bextr|sarx|pdep|pext)\b'; then
-              echo "BMI2 leaked into x_cgo_sigaction" >&2
-              printf '%s\n' "$section" >&2
-              exit 1
-            fi
+          version="$(sed -n 's/^\s*PluginVersion = "\(.*\)"$/\1/p' internal/service/service.go)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match PluginVersion $version" >&2
+            exit 1
           fi
-      - name: Build Windows dynamic library
-        if: matrix.goos == 'windows'
-        shell: pwsh
-        env:
-          GOAMD64: ${{ matrix.goarch == 'amd64' && 'v1' || '' }}
-          CGO_CFLAGS: ${{ matrix.goarch == 'amd64' && '-O2 -g -march=x86-64' || '' }}
-          CGO_CXXFLAGS: ${{ matrix.goarch == 'amd64' && '-O2 -g -march=x86-64' || '' }}
+      - run: go test ./...
+      - run: GOFLAGS=-buildvcs=false bash scripts/build.sh dist
+      - name: Package plugin store assets
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $env:CGO_ENABLED = '1'
-          go build -buildmode=c-shared -o "dist/${{ matrix.library }}" .
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq zip >/dev/null
+          mkdir release
+          zip -j "release/credit-manager_${GITHUB_REF_NAME#v}_linux_amd64.zip" dist/credit-manager.so
+          cd release && sha256sum *.zip > checksums.txt && cat checksums.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: plugin-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/${{ matrix.library }}
+          name: release
+          path: release/
           if-no-files-found: error
 
-  release:
-    name: Package and publish release
+  publish:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - name: Package CPA plugin store assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          test -n "$version"
-          mkdir -p release
-          while IFS=':' read -r goos goarch library; do
-            source="artifacts/plugin-${goos}-${goarch}/${library}"
-            archive="credit-manager_${version}_${goos}_${goarch}.zip"
-            test -s "$source"
-            zip -j "release/$archive" "$source"
-          done <<'TARGETS'
-          linux:amd64:credit-manager.so
-          linux:arm64:credit-manager.so
-          darwin:amd64:credit-manager.dylib
-          darwin:arm64:credit-manager.dylib
-          windows:amd64:credit-manager.dll
-          TARGETS
-          (
-            cd release
-            sha256sum *.zip > checksums.txt
-          )
-      - name: Verify archive contents
-        shell: bash
-        run: |
-          set -euo pipefail
-          for archive in release/*.zip; do
-            test "$(unzip -Z1 "$archive" | wc -l)" -eq 1
-          done
-          (
-            cd release
-            sha256sum --check checksums.txt
-          )
-      - uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            release/*.zip
-            release/checksums.txt
+          name: release
+          path: release
+      - run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

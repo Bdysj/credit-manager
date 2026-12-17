@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "credit-manager",
+      "name": "CPA Credit Manager (Bdysj)",
+      "description": "Self-maintained credit-manager build: postpaid spend limits and cache-inclusive token statistics.",
+      "author": "Bdysj",
+      "repository": "https://github.com/Bdysj/credit-manager",
+      "logo": "https://raw.githubusercontent.com/Bdysj/credit-manager/main/logo.svg",
+      "homepage": "https://github.com/Bdysj/credit-manager",
+      "license": "MIT",
+      "tags": ["authentication", "quota", "billing", "usage", "management"],
+      "locales": {
+        "zh-CN": {
+          "description": "自行维护的 credit-manager：额度按实际消费判断，Token 统计包含缓存。"
+        }
+      }
+    }
+  ]
+}

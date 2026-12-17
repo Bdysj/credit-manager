@@ -2,7 +2,10 @@
 
 **给 CLIProxyAPI 加上按 Key 计费、限额和并发控制：每个用户一把 `tk-...` Key，超额请求在到达上游之前就被拒绝。**
 
-[English](README.en.md) | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [项目仓库](https://github.com/yuluo688/credit-manager) | [下载最新版本](https://github.com/yuluo688/credit-manager/releases/latest)
+[English](README.en.md) | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | [项目仓库](https://github.com/Bdysj/credit-manager) | [下载最新版本](https://github.com/Bdysj/credit-manager/releases/latest)
+
+> 本仓库由 Bdysj 基于 [yuluo688/credit-manager](https://github.com/yuluo688/credit-manager) v1.10.1 独立维护，改动与发布流程见 [MAINTENANCE.md](MAINTENANCE.md)。
+
 
 ![管理控制台导览](docs/images/zh-tour.gif)
 
@@ -17,7 +20,7 @@
 
 ## 三步上手
 
-1. **下载**：在 [Releases](https://github.com/yuluo688/credit-manager/releases/latest) 下载与宿主平台对应的 `credit-manager_<版本>_<系统>_<架构>.zip`（提供 `linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64`、`windows_amd64`），解压出 `credit-manager.so` / `.dylib` / `.dll`，放进 CLIProxyAPI 的 `plugins/<系统>/<架构>/` 目录，例如 `plugins/linux/amd64/credit-manager.so`。
+1. **下载**：在 [Releases](https://github.com/Bdysj/credit-manager/releases/latest) 下载与宿主平台对应的 `credit-manager_<版本>_<系统>_<架构>.zip`（仅提供 `linux_amd64`，其他平台请自行编译），解压出 `credit-manager.so` / `.dylib` / `.dll`，放进 CLIProxyAPI 的 `plugins/<系统>/<架构>/` 目录，例如 `plugins/linux/amd64/credit-manager.so`。
 2. **启用**：在 CLIProxyAPI 的 `config.yaml` 中启用插件后重启宿主（也可以在宿主的插件管理中启用）：
 
    ```yaml

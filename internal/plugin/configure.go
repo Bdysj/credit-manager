@@ -32,8 +32,8 @@ func pluginRegistration(schemaVersion uint32) registration {
 		Metadata: pluginapi.Metadata{
 			Name:             service.PluginName,
 			Version:          service.PluginVersion,
-			Author:           "yuluo688",
-			GitHubRepository: "https://github.com/yuluo688/credit-manager",
+			Author:           "Bdysj",
+			GitHubRepository: "https://github.com/Bdysj/credit-manager",
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "config_file", Type: pluginapi.ConfigFieldTypeString, Description: "External YAML path (or set CREDIT_MANAGER_CONFIG_FILE). Host may only set this."},
 				{Name: "data_dir", Type: pluginapi.ConfigFieldTypeString, Description: "Plugin-managed data directory for SQLite and lock files."},

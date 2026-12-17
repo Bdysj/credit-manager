@@ -1,0 +1,17 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: golang:1.27-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: go test ./...
