@@ -202,7 +202,9 @@ func normalizeUnmatchedModelsMode(mode string) string {
 	return UnmatchedModelsAvailable
 }
 
-func enforceModelTokenLimits(ctx context.Context, db tokenQueryer, keyID, model string, estimate int64, limits []ModelTokenLimit, unmatchedMode string, nowUnixMilli int64) error {
+// enforceModelTokenLimits is postpaid like the spend limits: only settled tokens
+// count, and the request that crosses a cap is allowed to finish.
+func enforceModelTokenLimits(ctx context.Context, db tokenQueryer, keyID, model string, limits []ModelTokenLimit, unmatchedMode string, nowUnixMilli int64) error {
 	matched, ok := MatchModelTokenLimit(limits, model)
 	if !ok {
 		if normalizeUnmatchedModelsMode(unmatchedMode) == UnmatchedModelsDisabled {
@@ -210,13 +212,10 @@ func enforceModelTokenLimits(ctx context.Context, db tokenQueryer, keyID, model 
 		}
 		return nil
 	}
-	if estimate < 0 {
-		estimate = 0
-	}
 	if matched.Total.Cap() <= 0 && matched.Daily.Cap() <= 0 && matched.Weekly.Cap() <= 0 && matched.Monthly.Cap() <= 0 {
 		return nil
 	}
-	totals, err := loadModelPeriodTokenTotals(ctx, db, keyID, nowUnixMilli)
+	totals, err := loadModelPeriodTokenTotals(ctx, db, keyID, nowUnixMilli, false)
 	if err != nil {
 		return err
 	}
@@ -233,7 +232,7 @@ func enforceModelTokenLimits(ctx context.Context, db tokenQueryer, keyID, model 
 		if period.cap <= 0 {
 			continue
 		}
-		if period.used > period.cap-estimate {
+		if period.used >= period.cap {
 			return period.err
 		}
 	}
@@ -247,7 +246,9 @@ type modelPeriodTokenTotals struct {
 	monthly map[string]int64
 }
 
-func loadModelPeriodTokenTotals(ctx context.Context, db tokenQueryer, keyID string, nowUnixMilli int64) (modelPeriodTokenTotals, error) {
+// loadModelPeriodTokenTotals sums settled tokens, plus in-flight estimates when
+// includeHeld is set (display only).
+func loadModelPeriodTokenTotals(ctx context.Context, db tokenQueryer, keyID string, nowUnixMilli int64, includeHeld bool) (modelPeriodTokenTotals, error) {
 	totalStart, dayStart, weekStart, monthStart, err := keyTokenPeriodStarts(ctx, db, keyID, nowUnixMilli)
 	if err != nil {
 		return modelPeriodTokenTotals{}, err
@@ -268,6 +269,9 @@ func loadModelPeriodTokenTotals(ctx context.Context, db tokenQueryer, keyID stri
 		totalStart, dayStart, weekStart, monthStart, keyID, from)
 	if err != nil {
 		return modelPeriodTokenTotals{}, fmt.Errorf("sum model period tokens: %w", err)
+	}
+	if !includeHeld {
+		return settled, nil
 	}
 	held, err := queryModelPeriodTokenTotals(ctx, db, `SELECT model,
 		COALESCE(SUM(CASE WHEN created_at_unix_ms >= ? THEN request_token_estimate ELSE 0 END), 0),
@@ -342,7 +346,7 @@ func (s *Store) ListModelTokenUsage(ctx context.Context, keyID string, limits []
 	if len(clean) == 0 {
 		return out, nil
 	}
-	totals, err := loadModelPeriodTokenTotals(ctx, s.db, keyID, nowUnixMilli)
+	totals, err := loadModelPeriodTokenTotals(ctx, s.db, keyID, nowUnixMilli, true)
 	if err != nil {
 		return nil, err
 	}

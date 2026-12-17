@@ -60,12 +60,19 @@ func TestReserveEnforcesModelTokenLimits(t *testing.T) {
 		}},
 	})
 	first := reserveRequest(key, "first", 1)
-	first.RequestTokenEstimate = 60
-	if _, err := st.Reserve(ctx, first); err != nil {
+	first.RequestTokenEstimate = 1_000 // estimates above the cap must not block
+	firstReservation, err := st.Reserve(ctx, first)
+	if err != nil {
 		t.Fatalf("first reserve: %v", err)
 	}
+	inFlight := reserveRequest(key, "in-flight", 1)
+	inFlight.RequestTokenEstimate = 1_000
+	if _, err := st.Reserve(ctx, inFlight); err != nil {
+		t.Fatalf("in-flight estimates must not consume the cap: %v", err)
+	}
+	settleTokens(t, ctx, st, firstReservation, 100, 1)
 	second := reserveRequest(key, "second", 1)
-	second.RequestTokenEstimate = 50
+	second.RequestTokenEstimate = 1
 	if _, err := st.Reserve(ctx, second); !errors.Is(err, ErrDailyTokenLimitExceeded) {
 		t.Fatalf("second reserve error = %v, want %v", err, ErrDailyTokenLimitExceeded)
 	}
@@ -95,7 +102,7 @@ func TestReserveEnforcesTotalModelTokenLimit(t *testing.T) {
 	}
 	if _, err := st.Settle(ctx, Settlement{
 		LedgerID: NewID(), ReservationID: firstReservation.ID, Model: firstReservation.Model,
-		Usage: money.TokenUsage{Input: 60}, CostMicroUSD: 1, EstimatedCostMicroUSD: 1, Source: "usage",
+		Usage: money.TokenUsage{Input: 100}, CostMicroUSD: 1, EstimatedCostMicroUSD: 1, Source: "usage",
 	}); err != nil {
 		t.Fatalf("settle first reserve: %v", err)
 	}
@@ -154,9 +161,11 @@ func TestReserveModelTokenLimitGlobSharesPool(t *testing.T) {
 	first := reserveRequest(key, "first", 1)
 	first.Model = "test-a"
 	first.RequestTokenEstimate = 60
-	if _, err := st.Reserve(ctx, first); err != nil {
+	firstReservation, err := st.Reserve(ctx, first)
+	if err != nil {
 		t.Fatalf("first reserve: %v", err)
 	}
+	settleTokens(t, ctx, st, firstReservation, 100, 1)
 	second := reserveRequest(key, "second", 1)
 	second.Model = "test-b"
 	second.RequestTokenEstimate = 50
@@ -259,65 +268,107 @@ func TestUpdatePluginKeyPolicyModelTokenLimits(t *testing.T) {
 	}
 }
 
-func TestReserveEnforcesKeyLimits(t *testing.T) {
-	tests := []struct {
-		name   string
-		spec   PluginKeySpec
-		first  money.MicroUSD
-		second money.MicroUSD
-		want   error
+func TestReserveSpendLimitsArePostpaid(t *testing.T) {
+	// Worst-case estimates far exceed both the remaining quota and the real cost.
+	const (
+		limit    = money.MicroUSD(40_000_000)
+		used     = money.MicroUSD(32_500_000)
+		estimate = money.MicroUSD(9_600_000)
+	)
+	for _, test := range []struct {
+		name string
+		spec PluginKeySpec
+		want error
 	}{
-		{
-			name:   "total quota",
-			spec:   PluginKeySpec{QuotaMicroUSD: 10},
-			first:  6,
-			second: 5,
-			want:   ErrInsufficientQuota,
-		},
-		{
-			name:   "daily quota",
-			spec:   PluginKeySpec{DailyQuotaMicroUSD: 10},
-			first:  6,
-			second: 5,
-			want:   ErrDailyQuotaExceeded,
-		},
-		{
-			name:   "weekly quota",
-			spec:   PluginKeySpec{WeeklyQuotaMicroUSD: 10},
-			first:  6,
-			second: 5,
-			want:   ErrWeeklyQuotaExceeded,
-		},
-		{
-			name:   "monthly quota",
-			spec:   PluginKeySpec{MonthlyQuotaMicroUSD: 10},
-			first:  6,
-			second: 5,
-			want:   ErrMonthlyQuotaExceeded,
-		},
-		{
-			name:   "maximum concurrency",
-			spec:   PluginKeySpec{MaxConcurrentRequests: 1},
-			first:  1,
-			second: 1,
-			want:   ErrConcurrentLimit,
-		},
-	}
-
-	for _, test := range tests {
+		{"total quota", PluginKeySpec{QuotaMicroUSD: limit}, ErrInsufficientQuota},
+		{"daily quota", PluginKeySpec{DailyQuotaMicroUSD: limit}, ErrDailyQuotaExceeded},
+		{"weekly quota", PluginKeySpec{WeeklyQuotaMicroUSD: limit}, ErrWeeklyQuotaExceeded},
+		{"monthly quota", PluginKeySpec{MonthlyQuotaMicroUSD: limit}, ErrMonthlyQuotaExceeded},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
 			st := newTestStore(t)
 			defer st.Close()
 			key := newTestKey(t, ctx, st, test.spec)
-
-			if _, err := st.Reserve(ctx, reserveRequest(key, "first", test.first)); err != nil {
-				t.Fatalf("first reserve: %v", err)
+			reserve := func(id string, amount money.MicroUSD) Reservation {
+				t.Helper()
+				reservation, err := st.Reserve(ctx, reserveRequest(key, id, amount))
+				if err != nil {
+					t.Fatalf("reserve %s: %v", id, err)
+				}
+				return reservation
 			}
-			if _, err := st.Reserve(ctx, reserveRequest(key, "second", test.second)); !errors.Is(err, test.want) {
-				t.Fatalf("second reserve error = %v, want %v", err, test.want)
+
+			settleTokens(t, ctx, st, reserve("history", 1), 1, used)
+			// Several large estimates in flight together are all admitted.
+			a, b, c := reserve("a", estimate), reserve("b", estimate), reserve("c", estimate)
+			settleTokens(t, ctx, st, a, 1, 80_000)
+			settleTokens(t, ctx, st, b, 1, limit-used-80_000-1)
+			// One micro-USD below the limit still admits.
+			last := reserve("last", estimate)
+			// The crossing request settles in full and the overage is recorded.
+			settleTokens(t, ctx, st, c, 1, 50_000)
+			if _, err := st.Reserve(ctx, reserveRequest(key, "blocked", 0)); !errors.Is(err, test.want) {
+				t.Fatalf("reserve over limit = %v, want %v", err, test.want)
+			}
+			settleTokens(t, ctx, st, last, 1, 70_000)
+			got, err := st.GetPluginKey(ctx, key.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.HeldAmountMicroUSD != 0 || got.SettledSpendMicroUSD != limit-1+50_000+70_000 {
+				t.Fatalf("held=%d settled=%d", got.HeldAmountMicroUSD, got.SettledSpendMicroUSD)
 			}
 		})
+	}
+}
+
+func TestReserveRejectsAtExactLimit(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		spec PluginKeySpec
+		want error
+	}{
+		{"total quota", PluginKeySpec{QuotaMicroUSD: 10}, ErrInsufficientQuota},
+		{"weekly quota", PluginKeySpec{WeeklyQuotaMicroUSD: 10}, ErrWeeklyQuotaExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newTestStore(t)
+			defer st.Close()
+			key := newTestKey(t, ctx, st, test.spec)
+			first, err := st.Reserve(ctx, reserveRequest(key, "first", 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			settleTokens(t, ctx, st, first, 1, 10)
+			if _, err := st.Reserve(ctx, reserveRequest(key, "second", 1)); !errors.Is(err, test.want) {
+				t.Fatalf("reserve at limit = %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+func TestReserveEnforcesMaximumConcurrency(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	defer st.Close()
+	key := newTestKey(t, ctx, st, PluginKeySpec{MaxConcurrentRequests: 1})
+	if _, err := st.Reserve(ctx, reserveRequest(key, "first", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Reserve(ctx, reserveRequest(key, "second", 1)); !errors.Is(err, ErrConcurrentLimit) {
+		t.Fatalf("second reserve = %v, want %v", err, ErrConcurrentLimit)
+	}
+}
+
+func settleTokens(t *testing.T, ctx context.Context, st *Store, reservation Reservation, tokens int64, cost money.MicroUSD) {
+	t.Helper()
+	if _, err := st.Settle(ctx, Settlement{
+		ReservationID: reservation.ID, Model: reservation.Model,
+		Usage: money.TokenUsage{Input: tokens}, CostMicroUSD: cost,
+	}); err != nil {
+		t.Fatalf("settle %s: %v", reservation.IdempotencyKey, err)
 	}
 }
 
@@ -420,7 +471,7 @@ func TestFollowPlanCycleKeepsDailyWindowPastUTCMidnight(t *testing.T) {
 	st := newTestStore(t)
 	defer st.Close()
 	off := false
-	key := newTestKey(t, ctx, st, PluginKeySpec{DailyQuotaMicroUSD: 5, QuotaMicroUSD: 100, FollowPlanCycle: &off})
+	key := newTestKey(t, ctx, st, PluginKeySpec{DailyQuotaMicroUSD: 4, QuotaMicroUSD: 100, FollowPlanCycle: &off})
 	reservation, err := st.Reserve(ctx, reserveRequest(key, "yesterday", 4))
 	if err != nil {
 		t.Fatalf("reserve: %v", err)
@@ -1344,7 +1395,7 @@ func TestResetPluginKeySpendRestartsSelectedCycles(t *testing.T) {
 	}
 	if _, err := st.Settle(ctx, Settlement{
 		LedgerID: NewID(), ReservationID: first.ID, Model: first.Model,
-		Usage: money.TokenUsage{Input: 1}, CostMicroUSD: 6, EstimatedCostMicroUSD: 6, Source: "usage",
+		Usage: money.TokenUsage{Input: 1}, CostMicroUSD: 10, EstimatedCostMicroUSD: 6, Source: "usage",
 	}); err != nil {
 		t.Fatalf("settle: %v", err)
 	}
@@ -1360,7 +1411,7 @@ func TestResetPluginKeySpendRestartsSelectedCycles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get key: %v", err)
 	}
-	if updated.SettledSpendMicroUSD != 6 || updated.DailySpendResetAt == nil || updated.TotalSpendResetAt != nil {
+	if updated.SettledSpendMicroUSD != 10 || updated.DailySpendResetAt == nil || updated.TotalSpendResetAt != nil {
 		t.Fatalf("after daily reset: settled=%d dailyReset=%v totalReset=%v", updated.SettledSpendMicroUSD, updated.DailySpendResetAt, updated.TotalSpendResetAt)
 	}
 	if _, err := st.Reserve(ctx, reserveRequest(key, "still-blocked-total", 5)); !errors.Is(err, ErrInsufficientQuota) {
@@ -1411,7 +1462,7 @@ func TestResetPluginKeySpendWeeklyDoesNotClearDaily(t *testing.T) {
 	}
 	if _, err := st.Settle(ctx, Settlement{
 		LedgerID: NewID(), ReservationID: first.ID, Model: first.Model,
-		Usage: money.TokenUsage{Input: 1}, CostMicroUSD: 6, EstimatedCostMicroUSD: 6, Source: "usage",
+		Usage: money.TokenUsage{Input: 1}, CostMicroUSD: 10, EstimatedCostMicroUSD: 6, Source: "usage",
 	}); err != nil {
 		t.Fatalf("settle: %v", err)
 	}
@@ -1432,8 +1483,8 @@ func TestResetPluginKeySpendWeeklyDoesNotClearDaily(t *testing.T) {
 	if overview.WeeklyMicroUSD != 5 {
 		t.Fatalf("weekly used = %d, want 5", overview.WeeklyMicroUSD)
 	}
-	if overview.DailyMicroUSD != 11 {
-		t.Fatalf("daily used = %d, want 11 (history plus new hold)", overview.DailyMicroUSD)
+	if overview.DailyMicroUSD != 15 {
+		t.Fatalf("daily used = %d, want 15 (history plus new hold)", overview.DailyMicroUSD)
 	}
 }
 

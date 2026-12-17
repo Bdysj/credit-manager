@@ -9,7 +9,7 @@
 ## Features
 
 - **Independent `tk-...` Keys**: mint, reveal, rotate, disable, and revoke; Key holders can check their own quota on a self-service page.
-- **Total / daily / weekly / monthly spend limits**: credit is reserved before forwarding; requests over spend or concurrency limits are rejected.
+- **Total / daily / weekly / monthly spend limits**: billed postpaid from actual usage; new requests are rejected once settled spend reaches a limit or concurrency is full.
 - **Settlement from actual usage**: text billed per token, image-only traffic per image, with context-tier and `service_tier` pricing.
 - **Model access and Token caps**: restrict each Key to exact/glob model patterns and set hard per-model Token caps.
 - **Auth quota dashboard**: upstream quota windows for Codex, Claude, Antigravity, Kimi, and xAI OAuth credentials, with per-auth concurrency caps.
@@ -44,7 +44,7 @@ For building from source and API examples, see [Build from Source and Detailed S
 At high concurrency, a host's upstream credentials, frontend `api-keys`, and usage callbacks may not reliably identify the same caller. This plugin ties identity, reservation, and settlement to the same `tk-...` Key:
 
 - Configure independent total, daily, weekly, monthly, concurrency, model-access, and expiry policies for every Key.
-- Strictly reserve a conservative amount before forwarding. Requests that exceed spend or concurrency limits never reach the upstream provider.
+- Check only settled spend before forwarding, never a conservative estimate. Requests from a Key that has reached a spend or concurrency limit never reach the upstream provider.
 - Settle text traffic from actual upstream token usage and image-only traffic per image. Pricing supports model rules, context tiers, and `service_tier` tiers.
 - Operate Keys, prices, usage analytics, audits, and auth quotas through the management console and API. Key holders have a separate self-service page.
 - Inspect upstream quota windows for Codex, Claude, Antigravity, Kimi, and xAI OAuth credentials, and set per-auth concurrency limits.
@@ -199,7 +199,7 @@ Every Key supports the following independent fields. `0` or an omitted value mea
 | `expires_at` | Optional RFC3339 expiration time; set it in the console when creating or editing a key. New requests are rejected after expiry |
 | `unmatched_models_mode` | With `disabled`, models without a matching Token rule are unavailable |
 
-Period limits include settled spend and active reservations. A request first reserves a conservative Token or image amount, then settles from actual usage. Actual settlement can exceed the reservation, yielding a negative balance; later requests fail closed until the limit is restored.
+Limits are postpaid: a request is admitted while settled spend is below the limit, then settles from actual usage. Once settled spend reaches the limit, later requests are rejected until it is restored. The request that crosses the limit is allowed to finish, so the balance can go negative; overshoot depends on the requests in flight and can be bounded with `max_concurrent_requests`. Conservative reservations are still recorded, for in-flight display and audit only.
 
 Day, week, and month limits use UTC, while the management console's “Today” uses the browser's local calendar day. Resetting total, daily, weekly, or monthly used spend retains the ledger and limit values; it restarts accumulation from the reset point until the next UTC boundary.
 
@@ -222,7 +222,7 @@ A Key can apply hard total, daily, weekly, and monthly Token caps to exact model
 }
 ```
 
-An exact model name wins. If several globs match, the longest pattern wins. Token caps are checked during reservation, using both settled tokens and in-flight estimates. Resetting total Token spend starts a new total count from the reset time.
+An exact model name wins. If several globs match, the longest pattern wins. Token caps are postpaid too: only settled tokens count, and later requests are rejected once a cap is reached. Resetting total Token spend starts a new total count from the reset time.
 
 ### Pricing rules
 
@@ -354,7 +354,7 @@ go run ./scripts/smoke_ledger.go
 | Management API returns 401 | Use the host management token, not a `tk-...` Key. |
 | Model call returns 401 | Send the complete issued `tk-...` and ensure its original pepper material was not lost or replaced. |
 | `no pricing rule` | Add a pricing rule, or set `pricing.unknown_policy` to `allow` or `default`. |
-| Key has a negative balance | Actual usage exceeded the reservation. Raise its quota before further calls. |
+| Key has a negative balance | The last request crossed the limit. Raise or reset the quota before further calls. |
 | Does missing usage charge `max_tokens`? | Not for text by default. It records zero and can later be repriced by an official usage callback. |
 | The sidebar entry is missing | Confirm the plugin is enabled, the deployed library contains Resources, and the host was restarted after a DLL replacement. |
 | An old Key cannot be revealed | It may predate recoverable storage. Rotate it to mint a revealable replacement. |

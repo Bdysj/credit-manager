@@ -125,7 +125,7 @@ func (s *Store) Reserve(ctx context.Context, request ReserveRequest) (Reservatio
 	}
 
 	now := nowUnixMilli()
-	if err := enforceModelTokenLimits(ctx, tx, request.PluginKeyID, request.Model, request.RequestTokenEstimate, tokenLimits, unmatchedMode, now); err != nil {
+	if err := enforceModelTokenLimits(ctx, tx, request.PluginKeyID, request.Model, tokenLimits, unmatchedMode, now); err != nil {
 		return Reservation{}, err
 	}
 	if maxConcurrent > 0 {
@@ -139,6 +139,11 @@ func (s *Store) Reserve(ctx context.Context, request ReserveRequest) (Reservatio
 			return Reservation{}, ErrConcurrentLimit
 		}
 	}
+	// Spend limits are postpaid: a request is admitted while settled spend is
+	// below the limit, and the request that crosses it is allowed to finish. The
+	// worst-case estimate (full max_tokens output, no cache discount) is often
+	// 50x the real cost, so neither it nor in-flight holds may reject a request.
+	// Overshoot is bounded by the requests in flight, i.e. max_concurrent_requests.
 	sticky := keyPlanCycle == 1
 	for _, limit := range []struct {
 		quota money.MicroUSD
@@ -152,26 +157,27 @@ func (s *Store) Reserve(ctx context.Context, request ReserveRequest) (Reservatio
 		if limit.quota == 0 {
 			continue
 		}
-		used, err := reservedSpendSince(ctx, tx, request.PluginKeyID, limit.start)
+		used, err := settledSpendSince(ctx, tx, request.PluginKeyID, limit.start)
 		if err != nil {
 			return Reservation{}, err
 		}
-		if used > limit.quota-request.AmountMicroUSD {
+		if used >= limit.quota {
 			return Reservation{}, limit.err
 		}
 	}
 	// Key quota is the only spend limit. Caller records are retained for
 	// ownership and historical attribution, but do not participate in accounting.
-	// quota_micro_usd NULL or 0 means unlimited.
+	// quota_micro_usd NULL or 0 means unlimited. The hold is still recorded for
+	// in-flight display and audit, but only settled spend gates admission.
 	result, err := tx.ExecContext(ctx, `UPDATE plugin_keys
 		SET held_amount_micro_usd = held_amount_micro_usd + ?, updated_at_unix_ms = ?
 		WHERE id = ? AND enabled = 1 AND revoked_at_unix_ms IS NULL
 		AND (
 			quota_micro_usd IS NULL
 			OR quota_micro_usd = 0
-			OR quota_micro_usd - settled_spend_micro_usd - held_amount_micro_usd >= ?
+			OR settled_spend_micro_usd < quota_micro_usd
 		)`,
-		request.AmountMicroUSD, now, request.PluginKeyID, request.AmountMicroUSD)
+		request.AmountMicroUSD, now, request.PluginKeyID)
 	if err != nil {
 		return Reservation{}, fmt.Errorf("hold key quota: %w", err)
 	}
@@ -197,7 +203,8 @@ func (s *Store) Reserve(ctx context.Context, request ReserveRequest) (Reservatio
 }
 
 // KeyUsageOverview contains self-service usage figures for one plugin key.
-// Period amounts include current holds because they also consume usable quota.
+// Period amounts include current holds so in-flight work is visible; admission
+// itself looks at settled spend only.
 type KeyUsageOverview struct {
 	RequestCount       int64
 	CostMicroUSD       money.MicroUSD
@@ -243,8 +250,15 @@ func (s *Store) GetKeyUsageOverview(ctx context.Context, keyID string, now time.
 	return overview, nil
 }
 
-func reservedSpendSince(ctx context.Context, tx *sql.Tx, keyID string, startUnixMilli int64) (money.MicroUSD, error) {
-	return keyPeriodSpend(ctx, tx, keyID, startUnixMilli)
+// settledSpendSince sums actual ledger cost only, without in-flight holds.
+func settledSpendSince(ctx context.Context, db queryRower, keyID string, startUnixMilli int64) (money.MicroUSD, error) {
+	var settled int64
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_micro_usd), 0)
+		FROM usage_ledger WHERE plugin_key_id = ? AND created_at_unix_ms >= ?`,
+		keyID, startUnixMilli).Scan(&settled); err != nil {
+		return 0, fmt.Errorf("sum settled period spend: %w", err)
+	}
+	return money.MicroUSD(settled), nil
 }
 
 type queryRower interface {

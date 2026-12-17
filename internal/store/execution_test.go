@@ -22,8 +22,12 @@ func TestFinishExecutionReleasesOnlyConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.Reserve(ctx, reserveRequest(key, "too-expensive", 4)); !errors.Is(err, ErrInsufficientQuota) {
-		t.Fatalf("finish released financial hold: %v", err)
+	held, err := st.GetPluginKey(ctx, key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.HeldAmountMicroUSD != first.HeldMicroUSD {
+		t.Fatalf("finish released financial hold: held=%d", held.HeldAmountMicroUSD)
 	}
 	second, err := st.Reserve(ctx, reserveRequest(key, "second", 3))
 	if err != nil {
