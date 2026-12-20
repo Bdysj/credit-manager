@@ -269,7 +269,7 @@ func usageMetrics(body []byte, startedAt, firstChunkAt, completedAt time.Time, r
 	metrics := store.UsageMetrics{
 		Tier:              optionalString(requestString(body, "service_tier", "tier")),
 		Result:            optionalString(result),
-		ThinkingIntensity: optionalString(requestNestedString(body, []string{"reasoning", "effort"}, []string{"thinking", "effort"}, []string{"reasoning_effort"})),
+		ThinkingIntensity: optionalString(requestNestedString(body, []string{"output_config", "effort"}, []string{"reasoning", "effort"}, []string{"thinking", "effort"}, []string{"reasoning_effort"})),
 	}
 	if !startedAt.IsZero() && !completedAt.IsZero() && !completedAt.Before(startedAt) {
 		generationDuration := completedAt.Sub(startedAt)
