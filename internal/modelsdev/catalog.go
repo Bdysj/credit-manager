@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// CacheFileName is the catalog cache's file name inside the plugin data directory.
+const CacheFileName = "models-dev-api.json"
+
 const (
 	cacheTTL        = 6 * time.Hour
 	requestTimeout  = 8 * time.Second
@@ -52,6 +55,10 @@ type Client struct {
 	fetchMu sync.Mutex
 	cached  Catalog
 	until   time.Time
+
+	efforts        map[string][]string
+	effortsUntil   time.Time
+	effortsLoading bool
 }
 
 // Default is the process-wide catalog client used by the management UI.

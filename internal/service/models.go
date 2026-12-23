@@ -102,6 +102,85 @@ func IsModelDirectoryBody(body []byte) bool {
 	return ok && looksLikeModelDirectory(root)
 }
 
+// AnnotateModelEfforts adds the reasoning levels a model accepts to every entry
+// of an OpenAI or Anthropic model list: Anthropic lists carry the official
+// capabilities.effort object, OpenAI lists the supported_reasoning_levels array
+// of the Codex catalog. Existing values are kept, and models without known
+// levels stay unchanged. Codex and Gemini lists are returned as they are.
+func AnnotateModelEfforts(body []byte, levelsFor func(model string) []string) ([]byte, bool, error) {
+	root, ok := decodeModelDirectory(body)
+	if !ok || !looksLikeModelDirectory(root) {
+		return body, false, nil
+	}
+	items, isList := root["data"].([]any)
+	if !isList {
+		return body, false, nil
+	}
+	_, anthropic := root["first_id"]
+	changed := false
+	for _, item := range items {
+		entry, isObject := item.(map[string]any)
+		if !isObject {
+			continue
+		}
+		levels := levelsFor(modelIDFromEntry(item))
+		if len(levels) == 0 {
+			continue
+		}
+		if anthropic {
+			changed = addAnthropicEffort(entry, levels) || changed
+			continue
+		}
+		if _, exists := entry["supported_reasoning_levels"]; exists {
+			continue
+		}
+		supported := make([]any, 0, len(levels))
+		for _, level := range levels {
+			supported = append(supported, map[string]any{"effort": level})
+		}
+		entry["supported_reasoning_levels"] = supported
+		changed = true
+	}
+	if !changed {
+		return body, false, nil
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// anthropicEffortLevels are the levels Anthropic's capabilities.effort names.
+var anthropicEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+func addAnthropicEffort(entry map[string]any, levels []string) bool {
+	capabilities, isObject := entry["capabilities"].(map[string]any)
+	if !isObject {
+		if entry["capabilities"] != nil {
+			return false
+		}
+		capabilities = map[string]any{}
+	}
+	if capabilities["effort"] != nil {
+		return false
+	}
+	effort := map[string]any{}
+	supported := false
+	for _, level := range anthropicEffortLevels {
+		has := slices.Contains(levels, level)
+		effort[level] = map[string]any{"supported": has}
+		supported = supported || has
+	}
+	if !supported {
+		return false
+	}
+	effort["supported"] = true
+	capabilities["effort"] = effort
+	entry["capabilities"] = capabilities
+	return true
+}
+
 func (s *Service) filterModelDirectory(ctx context.Context, body []byte, key store.PluginKey) ([]byte, bool, error) {
 	root, ok := decodeModelDirectory(body)
 	if !ok || !looksLikeModelDirectory(root) {

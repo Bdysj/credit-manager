@@ -2,7 +2,9 @@ package plugin
 
 import (
 	"context"
+	"path/filepath"
 
+	"github.com/yuluo688/credit-manager/internal/modelsdev"
 	"github.com/yuluo688/credit-manager/internal/service"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -13,6 +15,8 @@ func configure(req lifecycleRequest) error {
 	if err := service.Configure(context.Background(), req.ConfigYAML); err != nil {
 		return err
 	}
+	modelsdev.Default.SetCacheFile(filepath.Join(service.Current().Config().DataDir, modelsdev.CacheFileName))
+	modelsdev.Default.WarmEfforts()
 	service.Current().SetAuthQuotaSource(hostAuthQuotaSource{})
 	service.Current().SetModelDirectorySyncer(hostModelDirectorySyncer{})
 	service.Current().SetAuthWarmupExecutor(hostAuthWarmupExecutor{})

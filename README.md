@@ -65,6 +65,8 @@ POST /v1beta/models/...?key=tk-...
 
 `GET /v1/models` 和 `GET /v1beta/models` 不带 Key 时仍返回公共目录，以兼容宿主管理中心；它们不能调用模型。全局禁用的模型总会从目录移除。请求带有有效插件 Key 时（位置与模型调用相同），目录只保留该 Key 可调用的模型：按 `allowed_models` 裁剪，`unmatched_models_mode` 为 `disabled` 时也会去掉没有 Token 规则的模型。空的 `allowed_models` 仍表示全部模型。此规则同样适用于 Claude 客户端拿到的 Anthropic 格式目录。
 
+目录还会附带每个模型支持的推理等级，供下游客户端自动填写：Anthropic 格式写在官方字段 `capabilities.effort`，OpenAI 格式写在 `supported_reasoning_levels`（如 `[{"effort":"low"}]`）。数据来自 models.dev，缓存 6 小时；没有等级数据的模型不加字段。
+
 ## 从源码构建与详细步骤
 
 ### 1. 准备环境

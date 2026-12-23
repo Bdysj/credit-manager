@@ -30,7 +30,7 @@ func usdCNYRate(ctx context.Context, _ map[string][]string) (pluginapi.Managemen
 func modelsDevCatalog(ctx context.Context, query map[string][]string) (pluginapi.ManagementResponse, error) {
 	if svc := service.Current(); svc != nil {
 		if dir := strings.TrimSpace(svc.Config().DataDir); dir != "" {
-			modelsdev.Default.SetCacheFile(filepath.Join(dir, "models-dev-api.json"))
+			modelsdev.Default.SetCacheFile(filepath.Join(dir, modelsdev.CacheFileName))
 		}
 	}
 	catalog := modelsdev.Get(ctx, firstQuery(query, "refresh") == "1")

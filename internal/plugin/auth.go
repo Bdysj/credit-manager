@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yuluo688/credit-manager/internal/modelsdev"
 	"github.com/yuluo688/credit-manager/internal/service"
 	"github.com/yuluo688/credit-manager/internal/store"
 	"github.com/yuluo688/credit-manager/internal/usageparse"
@@ -187,10 +188,14 @@ func interceptModelDirectoryResponse(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	annotated, added, err := service.AnnotateModelEfforts(filtered, modelsdev.Default.EffortLevels)
+	if err != nil {
+		return nil, err
+	}
+	if !changed && !added {
 		return okEnvelope(pluginapi.ResponseInterceptResponse{})
 	}
-	return okEnvelope(pluginapi.ResponseInterceptResponse{Body: filtered})
+	return okEnvelope(pluginapi.ResponseInterceptResponse{Body: annotated})
 }
 
 func modelNotAllowedRejectResponse(message string) pluginapi.RequestInterceptResponse {
