@@ -234,11 +234,23 @@ func (s *Service) attachAuthWarmupRun(ctx context.Context, item AuthQuotaOvervie
 	if s == nil || strings.TrimSpace(item.Provider) == "" || strings.TrimSpace(item.AuthID) == "" {
 		return item
 	}
-	runs, err := s.store.ListAuthWarmupRuns(ctx, quotaProvider(item.Provider), item.AuthID, 1)
-	if err == nil && len(runs) > 0 {
-		item.Warmup = &runs[0]
+	if run, err := s.store.CurrentAuthWarmupRun(ctx, quotaProvider(item.Provider), item.AuthID); err == nil {
+		item.Warmup = run
 	}
 	return item
+}
+
+// SyncAuthQuota is the operator's sync button. Unlike background refreshes, a
+// successful sync also clears an earlier warmup failure from the card.
+func (s *Service) SyncAuthQuota(ctx context.Context, callback, provider, authID, authIndex string) (AuthQuotaOverviewItem, error) {
+	item, err := s.RefreshAuthQuota(ctx, callback, provider, authID, authIndex)
+	if err != nil || item.Status != "fresh" || item.Warmup == nil {
+		return item, err
+	}
+	if err := s.store.ClearAuthWarmupNotice(ctx, quotaProvider(item.Provider), item.AuthID); err != nil {
+		return item, err
+	}
+	return s.attachAuthWarmupRun(ctx, item), nil
 }
 
 type PlanAccount struct {

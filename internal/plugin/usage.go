@@ -30,6 +30,10 @@ func handleUsage(raw []byte) ([]byte, error) {
 		// recent-call fallback attach its usage to a real customer ledger row.
 		return okEnvelope(map[string]any{})
 	}
+	if isVoiceUsage(record) {
+		recordVoiceUsage(svc, raw, record)
+		return okEnvelope(map[string]any{})
+	}
 	auth := authIdentityFromUsage(record)
 	if !auth.Empty() {
 		auth = enrichAuthIdentity(auth)

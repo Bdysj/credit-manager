@@ -46,7 +46,7 @@ func refreshAuthQuota(ctx context.Context, svc *service.Service, body []byte) (p
 		return jsonErrNoStore(http.StatusBadRequest, "auth_id or auth_index is required"), nil
 	}
 	hostCallbackID, _ := ctx.Value(HostCallbackIDContextKey{}).(string)
-	item, err := svc.RefreshAuthQuota(ctx, hostCallbackID, req.Provider, req.AuthID, req.AuthIndex)
+	item, err := svc.SyncAuthQuota(ctx, hostCallbackID, req.Provider, req.AuthID, req.AuthIndex)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "not found") {

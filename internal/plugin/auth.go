@@ -44,6 +44,11 @@ func authenticate(raw []byte) ([]byte, error) {
 	if !ok {
 		return okEnvelope(pluginapi.FrontendAuthResponse{Authenticated: false})
 	}
+	if model, voice := voiceSessionModel(req.Method, req.Path, req.Query); voice {
+		if err := svc.AdmitVoice(context.Background(), principal, model); err != nil {
+			return okEnvelope(voiceDenial(err))
+		}
+	}
 	return okEnvelope(pluginapi.FrontendAuthResponse{
 		Authenticated: true,
 		Principal:     principal,

@@ -56,6 +56,8 @@ func (hostAuthWarmupExecutor) ExecuteAuthWarmup(ctx context.Context, request ser
 	if err != nil {
 		return service.AuthWarmupResult{}, err
 	}
+	var lastErr error
+	failures := 0
 	for _, model := range request.Models {
 		model = strings.TrimSpace(model)
 		if model == "" {
@@ -81,17 +83,40 @@ func (hostAuthWarmupExecutor) ExecuteAuthWarmup(ctx context.Context, request ser
 		}
 		if err != nil {
 			finishWarmupLease(nonce, time.Now().UTC(), money.TokenUsage{})
-			return service.AuthWarmupResult{}, err
-		}
-		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		} else if status < http.StatusOK || status >= http.StatusMultipleChoices {
 			finishWarmupLease(nonce, time.Now().UTC(), money.TokenUsage{})
-			return service.AuthWarmupResult{}, warmupResponseError(status, response)
+			err = warmupResponseError(status, response)
+		}
+		if err != nil {
+			lastErr = err
+			failures++
+			if ctx.Err() != nil || failures >= maxWarmupModelFailures || !warmupModelMayBeAtFault(err) {
+				return service.AuthWarmupResult{}, err
+			}
+			continue
 		}
 		parsed := usageparse.FromResponseBody(response, request.EntryProtocol)
 		finishWarmupLease(nonce, time.Now().UTC(), parsed.Usage)
 		return service.AuthWarmupResult{Usage: parsed.Usage, Model: model}, nil
 	}
+	if lastErr != nil {
+		return service.AuthWarmupResult{}, lastErr
+	}
 	return service.AuthWarmupResult{}, service.ErrAuthWarmupModelUnavailable
+}
+
+// maxWarmupModelFailures bounds how many models one warmup may try. Model lists
+// can still name retired models, which fail although the account works.
+const maxWarmupModelFailures = 3
+
+func warmupModelMayBeAtFault(err error) bool {
+	message := strings.ToLower(err.Error())
+	for _, account := range []string{"unauthorized", "401", "missing api key", "rate limit", "429"} {
+		if strings.Contains(message, account) {
+			return false
+		}
+	}
+	return true
 }
 
 // warmupResponseError retains only safe, actionable upstream classifications.

@@ -501,6 +501,13 @@ var migrations = []migration{
 			`ALTER TABLE plugin_keys ADD COLUMN plan_auth_provider TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE plugin_keys ADD COLUMN plan_auth_id TEXT NOT NULL DEFAULT ''`,
 		},
+	},
+	{
+		version: 34,
+		name:    "clearable auth warmup notices",
+		up: []string{
+			`ALTER TABLE auth_warmup_runs ADD COLUMN notice_cleared_at_unix_ms INTEGER`,
+		},
 	}}
 
 // Migrate applies every pending migration transactionally.

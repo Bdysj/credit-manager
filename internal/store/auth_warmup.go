@@ -123,3 +123,46 @@ func (s *Store) ListAuthWarmupRuns(ctx context.Context, provider, authID string,
 	}
 	return result, rows.Err()
 }
+
+// CurrentAuthWarmupRun returns the newest run whose outcome still describes the
+// account. A failed or skipped run stops counting once an operator clears it or
+// the account completes a later customer request.
+func (s *Store) CurrentAuthWarmupRun(ctx context.Context, provider, authID string) (*AuthWarmupRun, error) {
+	runs, err := s.ListAuthWarmupRuns(ctx, provider, authID, 1)
+	if err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	run := runs[0]
+	if run.Status != "failed" && run.Status != "skipped" {
+		return &run, nil
+	}
+	since := run.StartedAt
+	if run.CompletedAt != nil {
+		since = *run.CompletedAt
+	}
+	var outdated bool
+	err = s.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM auth_warmup_runs WHERE id = ? AND notice_cleared_at_unix_ms IS NOT NULL)
+		OR EXISTS(SELECT 1 FROM usage_ledger
+			WHERE auth_id = ? AND created_at_unix_ms > ? AND result = 'success' AND total_tokens > 0)`,
+		run.ID, run.AuthID, since.UnixMilli()).Scan(&outdated)
+	if err != nil {
+		return nil, fmt.Errorf("check auth warmup notice: %w", err)
+	}
+	if outdated {
+		return nil, nil
+	}
+	return &run, nil
+}
+
+// ClearAuthWarmupNotice hides the finished failures of one account. The runs
+// stay recorded, so a schedule slot that was already used does not run again.
+func (s *Store) ClearAuthWarmupNotice(ctx context.Context, provider, authID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE auth_warmup_runs SET notice_cleared_at_unix_ms = ?
+		WHERE provider = ? AND auth_id = ? AND status IN ('failed', 'skipped') AND notice_cleared_at_unix_ms IS NULL`,
+		nowUnixMilli(), strings.TrimSpace(provider), strings.TrimSpace(authID))
+	if err != nil {
+		return fmt.Errorf("clear auth warmup notice: %w", err)
+	}
+	return nil
+}

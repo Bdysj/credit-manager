@@ -6087,10 +6087,8 @@
     try {
       const models = await fetchAuthWarmupModels(authID);
       const result = await api('POST', 'credit-manager/auth-quotas/warmup', { provider, auth_id: authID, auth_index: authIndex, models });
-      if (epoch === state.authQuotaEpoch) {
-        const item = authQuotaValue(result, 'item') || result;
-        if (item) replaceAuthQuotaItem(item);
-      }
+      const warmed = authQuotaValue(result, 'item') || result;
+      if (epoch === state.authQuotaEpoch && warmed) replaceAuthQuotaItem(warmed);
       // Clear the temporary button state before list reload; otherwise the
       // fresh card is rendered with the stale "warming" flag.
       delete state.authQuotaWarming[itemKey];
@@ -6102,7 +6100,9 @@
           throw error;
         }
       }
-      flash('预热完成', true);
+      const outcome = String(authQuotaValue(authQuotaValue(warmed, 'warmup'), 'status') || '');
+      if (outcome === 'failed' || outcome === 'skipped') flash('预热失败', false);
+      else flash('预热完成', true);
     } finally {
       delete state.authQuotaWarming[itemKey];
       if (epoch === state.authQuotaEpoch && state.currentTab === 'auth-quotas') renderAuthQuotas();
