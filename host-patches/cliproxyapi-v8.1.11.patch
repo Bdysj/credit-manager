@@ -40,6 +40,99 @@ index f10b429..6418513 100644
 +	disabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("DISABLE_MANAGEMENT_IP_BAN")))
 +	return disabled
 +}
+diff --git a/internal/api/handlers/management/plugin_store.go b/internal/api/handlers/management/plugin_store.go
+index 8abef45..a57475b 100644
+--- a/internal/api/handlers/management/plugin_store.go
++++ b/internal/api/handlers/management/plugin_store.go
+@@ -146,6 +146,7 @@ func (h *Handler) ListPluginStore(c *gin.Context) {
+ 	for _, item := range plugins {
+ 		pluginSourceCounts[item.plugin.ID]++
+ 	}
++	plugins = hideOtherSourcesOfInstalledPlugins(plugins, statuses, sources)
+ 	// Browsing the catalog must not spend API quota on uninstalled plugins or
+ 	// on sources that cannot update the installed plugin. Keep positional
+ 	// placeholders so release versions still align with the catalog entries.
+@@ -220,6 +221,27 @@ func (h *Handler) ListPluginStore(c *gin.Context) {
+ 	})
+ }
+ 
++// hideOtherSourcesOfInstalledPlugins is a local patch. Plugins are installed by
++// ID, so an entry with the same ID from another source looks like a second
++// installed copy although it can neither update nor replace the installed one.
++// Entries stay visible while the installed source itself is not listed.
++func hideOtherSourcesOfInstalledPlugins(plugins []sourcedPlugin, statuses map[string]pluginLocalStatus, sources []pluginstore.Source) []sourcedPlugin {
++	installedFrom := make(map[string]string)
++	for _, item := range plugins {
++		if sourceID, known := pluginStoreResolveInstalledSource(statuses[item.plugin.ID], sources); known && sourceID == item.source.ID {
++			installedFrom[item.plugin.ID] = sourceID
++		}
++	}
++	visible := make([]sourcedPlugin, 0, len(plugins))
++	for _, item := range plugins {
++		if sourceID, listed := installedFrom[item.plugin.ID]; listed && sourceID != item.source.ID {
++			continue
++		}
++		visible = append(visible, item)
++	}
++	return visible
++}
++
+ func pluginStoreForceRefresh(c *gin.Context) bool {
+ 	if c == nil {
+ 		return false
+diff --git a/internal/api/handlers/management/plugin_store_test.go b/internal/api/handlers/management/plugin_store_test.go
+index 30bc4f3..908ad65 100644
+--- a/internal/api/handlers/management/plugin_store_test.go
++++ b/internal/api/handlers/management/plugin_store_test.go
+@@ -621,8 +621,8 @@ func TestListPluginStoreMatchesInstalledStatusToManifestSource(t *testing.T) {
+ 	if errDecode := json.Unmarshal(rec.Body.Bytes(), &body); errDecode != nil {
+ 		t.Fatalf("Unmarshal() error = %v; body=%s", errDecode, rec.Body.String())
+ 	}
+-	if len(body.Plugins) != 2 {
+-		t.Fatalf("plugins len = %d, want 2", len(body.Plugins))
++	if len(body.Plugins) != 1 {
++		t.Fatalf("plugins len = %d, want only the installed source", len(body.Plugins))
+ 	}
+ 	entries := make(map[string]struct {
+ 		InstalledSourceID   string
+@@ -640,11 +640,6 @@ func TestListPluginStoreMatchesInstalledStatusToManifestSource(t *testing.T) {
+ 	if official.InstalledSourceID != pluginstore.DefaultSourceID || official.InstallSourceStatus != "matched" || !official.UpdateAvailable {
+ 		t.Fatalf("official entry = %#v, want matched update", official)
+ 	}
+-	communitySourceID := pluginstore.SourceID(communityURL)
+-	community := entries[communitySourceID]
+-	if community.InstalledSourceID != pluginstore.DefaultSourceID || community.InstallSourceStatus != "different" || community.UpdateAvailable {
+-		t.Fatalf("community entry = %#v, want different source without update", community)
+-	}
+ 	httpClient := h.pluginStoreHTTPClient.(*countingPluginStoreHTTPClient)
+ 	if calls := httpClient.count("https://api.github.com/repos/author-name/cliproxy-sample-provider-plugin/releases/latest"); calls != 1 {
+ 		t.Fatalf("installed source release calls = %d, want 1", calls)
+@@ -1580,3 +1575,25 @@ func makeManagementPluginStoreZip(t *testing.T, name string, content string) []b
+ 	}
+ 	return buffer.Bytes()
+ }
++
++func TestHideOtherSourcesKeepsEntriesWhenInstalledSourceIsMissing(t *testing.T) {
++	t.Parallel()
++
++	own := pluginstore.Source{ID: "own", URL: "https://own.example/registry.json"}
++	official := pluginstore.Source{ID: "official", URL: "https://official.example/registry.json"}
++	entry := func(source pluginstore.Source, id string) sourcedPlugin {
++		return sourcedPlugin{source: source, plugin: pluginstore.Plugin{ID: id}}
++	}
++	statuses := map[string]pluginLocalStatus{"mine": {Installed: true, InstalledSourceID: own.ID, InstalledSourceURL: own.URL}}
++	sources := []pluginstore.Source{official, own}
++
++	got := hideOtherSourcesOfInstalledPlugins([]sourcedPlugin{
++		entry(official, "mine"), entry(official, "other"), entry(own, "mine"), entry(own, "other"),
++	}, statuses, sources)
++	if len(got) != 3 || got[0].plugin.ID != "other" || got[1].source.ID != own.ID || got[1].plugin.ID != "mine" {
++		t.Fatalf("visible = %#v", got)
++	}
++	if got = hideOtherSourcesOfInstalledPlugins([]sourcedPlugin{entry(official, "mine")}, statuses, sources); len(got) != 1 {
++		t.Fatalf("visible without the installed source = %#v", got)
++	}
++}
 diff --git a/internal/client/codex/live/live.go b/internal/client/codex/live/live.go
 index 35e0e9d..7a5e7fb 100644
 --- a/internal/client/codex/live/live.go
