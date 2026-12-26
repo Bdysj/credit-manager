@@ -247,6 +247,16 @@ func modelHasPrefix(model, prefix string) bool {
 // protocol-derived sources when they were already available; only relabel
 // the synthetic fallback source.
 func (s *Store) UpdateUsageDetail(ctx context.Context, ledgerID string, usage money.TokenUsage, cost money.MicroUSD) error {
+	return s.updateUsageDetail(ctx, ledgerID, usage, cost, nil)
+}
+
+// ApplyKiroCreditCost reuses the same atomic quota adjustment as a late token
+// report. A credit-priced ledger row is final, even on token-only replays.
+func (s *Store) ApplyKiroCreditCost(ctx context.Context, ledgerID string, usage money.TokenUsage, charge KiroCharge) error {
+	return s.updateUsageDetail(ctx, ledgerID, usage, charge.Cost, &charge)
+}
+
+func (s *Store) updateUsageDetail(ctx context.Context, ledgerID string, usage money.TokenUsage, cost money.MicroUSD, charge *KiroCharge) error {
 	ledgerID = strings.TrimSpace(ledgerID)
 	if ledgerID == "" {
 		return fmt.Errorf("%w: usage ledger id is required", ErrInvalidArgument)
@@ -263,20 +273,36 @@ func (s *Store) UpdateUsageDetail(ctx context.Context, ledgerID string, usage mo
 	}
 	defer tx.Rollback()
 
-	var callerID, pluginKeyID, reservationID string
+	var callerID, pluginKeyID, reservationID, source string
 	var previousCost, createdAt int64
 	var totalReset sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT u.caller_id, u.plugin_key_id, u.reservation_id, u.cost_micro_usd, u.created_at_unix_ms,
-		k.total_spend_reset_at_unix_ms
+		k.total_spend_reset_at_unix_ms, u.source
 		FROM usage_ledger u JOIN plugin_keys k ON k.id = u.plugin_key_id
-		WHERE u.id = ?`, ledgerID).Scan(&callerID, &pluginKeyID, &reservationID, &previousCost, &createdAt, &totalReset); err != nil {
+		WHERE u.id = ?`, ledgerID).Scan(&callerID, &pluginKeyID, &reservationID, &previousCost, &createdAt, &totalReset, &source); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: usage ledger not found", ErrInvalidArgument)
 		}
 		return fmt.Errorf("load usage ledger: %w", err)
 	}
 
+	if source == KiroCreditSource {
+		return nil
+	}
 	now := nowUnixMilli()
+	if charge != nil {
+		charge.Previous = money.MicroUSD(previousCost)
+		updated, err := tx.ExecContext(ctx, `UPDATE usage_ledger SET source=? WHERE id=? AND model=? AND result='success' AND auth_provider='kiro4cpa' AND EXISTS (SELECT 1 FROM reservations WHERE id=? AND status='settled' AND model=?)`, KiroCreditSource, ledgerID, KiroCreditModel, reservationID, KiroCreditModel)
+		if err != nil {
+			return err
+		}
+		if err := requireOneRow(updated, ErrInvalidArgument); err != nil {
+			return err
+		}
+		if err := charge.audit(ctx, tx, callerID, pluginKeyID, reservationID, now); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE usage_ledger SET
 		input_tokens=?, output_tokens=?, reasoning_tokens=?, cached_tokens=?, cache_read_tokens=?, cache_creation_tokens=?,
 		total_tokens=?, cost_micro_usd=?,

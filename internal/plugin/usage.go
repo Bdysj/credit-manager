@@ -39,6 +39,15 @@ func handleUsage(raw []byte) ([]byte, error) {
 		auth = enrichAuthIdentity(auth)
 	}
 	usage := usageFromHostRecord(record)
+	// A metered event must never fall through to a heuristic time/model match.
+	if svc.Config().Pricing.KiroCredits.Enabled && record.Provider == "kiro4cpa" && record.Model == store.KiroCreditModel {
+		if id, credits, ok := hostReservationAndCredits(raw); ok && auth.Provider == record.Provider {
+			if err := svc.ObserveKiroUsage(context.Background(), id, auth, usage, record.ExecutorType, credits); err != nil {
+				return nil, err
+			}
+		}
+		return okEnvelope(map[string]any{})
+	}
 	ledgerID, matched := svc.ObserveHostUsageWithExecutor(record.RequestedAt, auth, usage, record.ExecutorType, record.Model, record.Alias)
 	if matched && strings.TrimSpace(ledgerID) == "" {
 		return okEnvelope(map[string]any{})

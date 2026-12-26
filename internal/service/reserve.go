@@ -210,6 +210,9 @@ func (s *Service) SettleFromUsage(ctx context.Context, reservation store.Reserva
 	if parsed.Found {
 		return s.settleResolvedUsage(ctx, reservation, plan, parsed.Usage, parsed.Source, fmt.Sprintf("format=%s source=%s", format, parsed.Source), metrics)
 	}
+	if s.cfg.Pricing.KiroCredits.Enabled && plan.Model == store.KiroCreditModel && s.hasKiroCharge(reservation.ID) {
+		return s.settleMissingUsage(ctx, reservation, plan, metrics)
+	}
 	switch s.cfg.Settlement.MissingUsage {
 	case config.MissingUsageRelease:
 		s.CancelAuthCapture(reservation.ID)
@@ -308,6 +311,7 @@ func (s *Service) settleMissingUsage(ctx context.Context, reservation store.Rese
 		if pending.hasAuth {
 			settlement.Auth = pending.auth
 		}
+		pending.attachKiroCharge(&settlement)
 		previousLedgerID := pending.ledgerID
 		// Keep usage.handle from seeing this ID until the ledger row exists.
 		pending.ledgerID = ledgerID
@@ -316,7 +320,7 @@ func (s *Service) settleMissingUsage(ctx context.Context, reservation store.Rese
 			pending.ledgerID = previousLedgerID
 			return err
 		}
-		if pending.hasUsage && pending.hasAuth {
+		if settlement.KiroCharge != nil || (pending.hasUsage && pending.hasAuth && !pending.expectsKiroCharge()) {
 			delete(s.authPending, reservation.ID)
 		}
 	} else {
@@ -409,6 +413,30 @@ func (s *Service) priceForUsage(ctx context.Context, entry store.UsageEntry, usa
 func (s *Service) settleWithAuth(ctx context.Context, settlement store.Settlement) error {
 	if strings.TrimSpace(settlement.LedgerID) == "" {
 		settlement.LedgerID = store.NewID()
+	}
+	// A Kiro callback may arrive between parsing usage and publishing the
+	// ledger. Serialize this handoff even if the scheduler has not yet
+	// identified the provider. Only a confirmed Kiro route can change cost.
+	if s.cfg.Pricing.KiroCredits.Enabled && settlement.Model == store.KiroCreditModel {
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		p := s.authPending[settlement.ReservationID]
+		if p != nil {
+			settlement.Auth = p.auth
+			settlement.ExecutorType = p.executorType
+			settlement.UpstreamResponseModel = p.upstreamResponseModel
+			p.attachKiroCharge(&settlement)
+		}
+		if _, err := s.store.Settle(ctx, settlement); err != nil {
+			return err
+		}
+		if p != nil {
+			p.ledgerID = settlement.LedgerID
+			if settlement.KiroCharge != nil || (p.hasUsage && p.hasAuth && !p.expectsKiroCharge()) {
+				delete(s.authPending, settlement.ReservationID)
+			}
+		}
+		return nil
 	}
 	if strings.TrimSpace(settlement.ExecutorType) == "" {
 		settlement.ExecutorType = s.executorForSettlement(settlement.ReservationID)

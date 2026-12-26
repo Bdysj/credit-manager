@@ -323,7 +323,11 @@ func withSessionAffinityHeader(headers http.Header, body []byte) http.Header {
 	}
 	// Never trust client-supplied plugin control headers.
 	out.Del(sessionAffinityHeader)
-	out.Del(reservationHeader)
+	for name := range out {
+		if strings.EqualFold(name, reservationHeader) {
+			delete(out, name)
+		}
+	}
 	primary, fallback := sessionKeysFromRequest(headers, body)
 	if v := hashedSessionKey(primary); v != "" {
 		if f := hashedSessionKey(fallback); f != "" {

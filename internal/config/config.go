@@ -51,6 +51,24 @@ type RequestLimits struct {
 type PricingConfig struct {
 	UnknownPolicy UnknownPricingPolicy `yaml:"unknown_policy" json:"unknown_policy"`
 	Default       *PerMTokPricing      `yaml:"default,omitempty" json:"default,omitempty"`
+	KiroCredits   KiroCreditsConfig    `yaml:"kiro_credits" json:"kiro_credits"`
+}
+
+// KiroCreditsConfig is deliberately opt-in and restricted to the Kiro Opus route.
+type KiroCreditsConfig struct {
+	Enabled           bool  `yaml:"enabled" json:"enabled"`
+	MicroUSDPerCredit int64 `yaml:"micro_usd_per_credit" json:"micro_usd_per_credit"`
+}
+
+// yaml.v3 otherwise silently truncates floating-point scalars into int64.
+func (c *KiroCreditsConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain KiroCreditsConfig
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "micro_usd_per_credit" && node.Content[i+1].ShortTag() != "!!int" {
+			return errors.New("micro_usd_per_credit must be an integer")
+		}
+	}
+	return node.Decode((*plain)(c))
 }
 
 // StreamConfig controls streaming accounting and stale-hold recovery.
@@ -288,6 +306,9 @@ func (c Config) Validate() error {
 		if err := c.Pricing.Default.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("pricing.default: %w", err))
 		}
+	}
+	if c.Pricing.KiroCredits.Enabled && c.Pricing.KiroCredits.MicroUSDPerCredit <= 0 {
+		errs = append(errs, errors.New("pricing.kiro_credits.micro_usd_per_credit must be a positive integer when enabled"))
 	}
 
 	switch c.Settlement.MissingUsage {

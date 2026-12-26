@@ -11,6 +11,7 @@ import (
 )
 
 type Settlement struct {
+	KiroCharge            *KiroCharge
 	LedgerID              string
 	ReservationID         string
 	ExecutorType          string
@@ -55,6 +56,14 @@ func (s *Store) Settle(ctx context.Context, settlement Settlement) (Reservation,
 	}
 	if reservation.Status != ReservationHeld {
 		return Reservation{}, ErrReservationFinalized
+	}
+	if c := settlement.KiroCharge; c != nil {
+		if reservation.Model != KiroCreditModel || settlement.Model != KiroCreditModel || settlement.Auth.Provider != "kiro4cpa" || settlement.Metrics.Result == nil || *settlement.Metrics.Result != "success" || c.Cost < 0 || c.Rate <= 0 {
+			return Reservation{}, ErrInvalidArgument
+		}
+		c.Previous = settlement.CostMicroUSD
+		settlement.CostMicroUSD = c.Cost
+		settlement.Source = KiroCreditSource
 	}
 	now := nowUnixMilli()
 	// Release the key hold first, then add actual cost. No remaining-quota
@@ -104,6 +113,11 @@ func (s *Store) Settle(ctx context.Context, settlement Settlement) (Reservation,
 	details := fmt.Sprintf(`{"source":%q,"over_held":%t}`, settlement.Source, settlement.CostMicroUSD > reservation.HeldMicroUSD)
 	if err := insertAudit(ctx, tx, reservation.CallerID, reservation.PluginKeyID, reservation.ID, "quota_settled", settlement.CostMicroUSD, details, now); err != nil {
 		return Reservation{}, err
+	}
+	if settlement.KiroCharge != nil {
+		if err := settlement.KiroCharge.audit(ctx, tx, reservation.CallerID, reservation.PluginKeyID, reservation.ID, now); err != nil {
+			return Reservation{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Reservation{}, err

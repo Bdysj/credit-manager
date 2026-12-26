@@ -45,6 +45,46 @@ func decodeHostUsageRecord(raw []byte) (pluginapi.UsageRecord, bool) {
 	return record, true
 }
 
+func hostReservationAndCredits(raw []byte) (string, json.Number, bool) {
+	var root struct {
+		Reservation string `json:"credit_manager_reservation_id"`
+		Failed      bool   `json:"failed"`
+		Detail      struct {
+			Measurements json.RawMessage `json:"measurements"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal(raw, &root) != nil || root.Failed {
+		return "", "", false
+	}
+	id := root.Reservation
+	if len(id) != 32 {
+		return "", "", false
+	}
+	for _, r := range id {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return "", "", false
+		}
+	}
+	var measurements []struct {
+		Name, Unit string
+		Value      json.RawMessage
+	}
+	if json.Unmarshal(root.Detail.Measurements, &measurements) != nil {
+		return id, "", true
+	}
+	var credits json.Number
+	for _, m := range measurements {
+		if m.Name != "kiro4cpa:credits" {
+			continue
+		}
+		if credits != "" || m.Unit != "credits" || len(m.Value) == 0 || m.Value[0] < '0' || m.Value[0] > '9' {
+			return id, "", true
+		}
+		credits = json.Number(m.Value)
+	}
+	return id, credits, true
+}
+
 func applyUsageTokenBreakdown(detail *pluginapi.UsageDetail, breakdown map[string]json.RawMessage) {
 	if detail == nil || len(breakdown) == 0 {
 		return

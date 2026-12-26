@@ -13,6 +13,23 @@ func TestDefaultStaleReservationTimeout(t *testing.T) {
 	}
 }
 
+func TestKiroCreditsOptIn(t *testing.T) {
+	if Default().Pricing.KiroCredits.Enabled {
+		t.Fatal("enabled by default")
+	}
+	for _, rate := range []string{"0", "-1", "1.6", "null", "'123'", "9223372036854775808"} {
+		if _, err := ParseYAML([]byte("pricing: {kiro_credits: {enabled: true, micro_usd_per_credit: " + rate + "}}")); err == nil {
+			t.Errorf("accepted %s", rate)
+		}
+	}
+	if _, err := ParseYAML([]byte("pricing: {kiro_credits: {enabled: true}}")); err == nil {
+		t.Fatal("missing rate accepted")
+	}
+	if c, err := ParseYAML([]byte("pricing: {kiro_credits: {enabled: true, micro_usd_per_credit: 10000}}")); err != nil || c.Pricing.KiroCredits.MicroUSDPerCredit != 10000 {
+		t.Fatal(c.Pricing.KiroCredits, err)
+	}
+}
+
 func TestStaleReservationTimeoutValidation(t *testing.T) {
 	for _, timeout := range []time.Duration{time.Minute, 2 * time.Hour, 24 * time.Hour} {
 		cfg := Default()

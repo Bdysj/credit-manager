@@ -16,6 +16,8 @@ const (
 )
 
 type pendingAuthCapture struct {
+	kiroRate                   int64
+	kiroCharge                 *store.KiroCharge
 	reservationID              string
 	models                     []string
 	startedAt                  time.Time
@@ -50,6 +52,9 @@ func (s *Service) TrackAuthCapture(reservationID string, models ...string) {
 		models:        cleaned,
 		startedAt:     time.Now(),
 		active:        true,
+	}
+	if cleaned[0] == store.KiroCreditModel && s.cfg.Pricing.KiroCredits.Enabled {
+		s.authPending[reservationID].kiroRate = s.cfg.Pricing.KiroCredits.MicroUSDPerCredit
 	}
 }
 
@@ -164,7 +169,7 @@ func (s *Service) pickPendingAuthLocked(requestedAt time.Time, auth store.AuthId
 	requestedAtKnown := !requestedAt.IsZero()
 	var eligible []*pendingAuthCapture
 	for _, pending := range s.authPending {
-		if pending == nil {
+		if pending == nil || (pending.kiroRate > 0 && pending.auth.Provider == "kiro4cpa") {
 			continue
 		}
 		canUseUsage := !pending.hasUsage && usageFound(usage)
