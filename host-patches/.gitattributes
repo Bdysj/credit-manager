@@ -1,0 +1,2 @@
+# A unified diff context line starts with a space before the original Go tabs.
+kiro-reservation-v8.1.37.patch whitespace=-space-before-tab

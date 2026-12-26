@@ -1,0 +1,225 @@
+diff --git a/internal/pluginhost/host_callbacks.go b/internal/pluginhost/host_callbacks.go
+index ff556ae..eaef89c 100644
+--- a/internal/pluginhost/host_callbacks.go
++++ b/internal/pluginhost/host_callbacks.go
+@@ -514,7 +514,9 @@ func (h *Host) handleHostModelExecute(ctx context.Context, req rpcHostModelExecu
+ 		return nil, fmt.Errorf("host model executor is unavailable")
+ 	}
+ 	skipPluginID := h.callbackCallerPluginID(ctx, req.HostCallbackID)
++	caller := hostCallbackPluginIDFromContext(ctx)
+ 	ctx = h.resolveCallbackContext(req.HostCallbackID, ctx)
++	ctx = bindKiroReservation(ctx, caller, skipPluginID, req.Headers)
+ 	resp, errMsg := executor.ExecuteModel(ctx, modelExecutionRequestFromPlugin(req.HostModelExecutionRequest, skipPluginID))
+ 	if errMsg != nil {
+ 		return nil, modelExecutionError(errMsg)
+diff --git a/internal/pluginhost/host_model_stream_callbacks.go b/internal/pluginhost/host_model_stream_callbacks.go
+index 2aa7d09..bfb980d 100644
+--- a/internal/pluginhost/host_model_stream_callbacks.go
++++ b/internal/pluginhost/host_model_stream_callbacks.go
+@@ -60,6 +60,7 @@ func (h *Host) handleHostModelExecuteStream(ctx context.Context, req rpcHostMode
+ 		return nil, errCtx
+ 	}
+ 	// Detach request cancellation after handoff while preserving callback values and propagating cancellation during bootstrap.
++	callbackCtx = bindKiroReservation(callbackCtx, callerPluginID, skipPluginID, req.Headers)
+ 	streamCtx, cancel := newStreamContext(context.WithoutCancel(callbackCtx))
+ 	inflightID, okBegin := h.modelStreams.begin(callerPluginID, callbackPluginID, callerInstance, callbackInstance, cancel)
+ 	if !okBegin {
+diff --git a/internal/pluginhost/kiro_reservation.go b/internal/pluginhost/kiro_reservation.go
+new file mode 100644
+index 0000000..51bf22a
+--- /dev/null
++++ b/internal/pluginhost/kiro_reservation.go
+@@ -0,0 +1,50 @@
++package pluginhost
++
++import (
++	"context"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++	"net/http"
++	"strings"
++)
++
++type kiroReservationKey struct{}
++
++// Only a nested callback from the billing plugin owns this identifier. Never
++// read the incoming HTTP request, response headers, or client metadata.
++func bindKiroReservation(ctx context.Context, caller, owner string, headers http.Header) context.Context {
++	if ctx == nil {
++		return nil
++	}
++	if ctx.Value(kiroReservationKey{}) != nil {
++		ctx = context.WithValue(ctx, kiroReservationKey{}, "")
++	}
++	if caller != "credit-manager" || owner != caller {
++		return ctx
++	}
++	const key = "X-Credit-Manager-Reservation"
++	for k := range headers {
++		if k != key && strings.EqualFold(k, key) {
++			return ctx
++		}
++	}
++	vals := headers[key]
++	if len(vals) != 1 || len(vals[0]) != 32 || strings.Trim(vals[0], "0123456789abcdef") != "" {
++		return ctx
++	}
++	return context.WithValue(ctx, kiroReservationKey{}, vals[0])
++}
++
++// Only extend the JSON ABI for the intended recipient. Never trust response headers.
++func kiroUsageDelivery(ctx context.Context, recipient string, r pluginapi.UsageRecord) any {
++	if ctx == nil || recipient != "credit-manager" || r.Provider != "kiro4cpa" || r.Model != "claude-opus-5.5" || r.Failed {
++		return r
++	}
++	id, _ := ctx.Value(kiroReservationKey{}).(string)
++	if id == "" {
++		return r
++	}
++	return struct {
++		pluginapi.UsageRecord
++		Reservation string `json:"credit_manager_reservation_id"`
++	}{r, id}
++}
+diff --git a/internal/pluginhost/kiro_reservation_test.go b/internal/pluginhost/kiro_reservation_test.go
+new file mode 100644
+index 0000000..bf31614
+--- /dev/null
++++ b/internal/pluginhost/kiro_reservation_test.go
+@@ -0,0 +1,120 @@
++package pluginhost
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++type kiroCaptureClient struct {
++	pluginClient
++	wire []byte
++}
++
++func (c *kiroCaptureClient) Call(_ context.Context, method string, raw []byte) ([]byte, error) {
++	if method == pluginabi.MethodUsageHandle {
++		c.wire = raw
++	}
++	return []byte(`{"ok":true,"result":{}}`), nil
++}
++
++func TestKiroNestedUsageRPC(t *testing.T) {
++	const manager = "credit-manager"
++	const id = "0123456789abcdef0123456789abcdef"
++	h := New()
++	cb, closeCallback := h.openCallbackContextForPlugin(context.Background(), manager)
++	defer closeCallback()
++	var captured context.Context
++	h.SetModelExecutor(&fakeHostModelExecutor{
++		executeModel: func(ctx context.Context, _ handlers.ModelExecutionRequest) (handlers.ModelExecutionResponse, *interfaces.ErrorMessage) {
++			captured = ctx
++			return handlers.ModelExecutionResponse{StatusCode: 200}, nil
++		},
++		executeModelStream: func(ctx context.Context, _ handlers.ModelExecutionRequest) (handlers.ModelExecutionStream, *interfaces.ErrorMessage) {
++			captured = ctx
++			ch := make(chan handlers.ModelExecutionChunk)
++			close(ch)
++			return handlers.ModelExecutionStream{StatusCode: 200, Chunks: ch}, nil
++		},
++	})
++	for _, stream := range []bool{false, true} {
++		captured = nil
++		req := rpcHostModelExecutionRequest{HostCallbackID: cb, HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{Model: "claude-opus-5.5", Stream: stream, Headers: http.Header{"X-Credit-Manager-Reservation": {id}}}}
++		ctx := withHostCallbackPluginID(context.Background(), manager)
++		var err error
++		if stream {
++			_, err = h.handleHostModelExecuteStream(ctx, req)
++		} else {
++			_, err = h.handleHostModelExecute(ctx, req)
++		}
++		if err != nil || captured == nil {
++			t.Fatalf("no execution: %v", err)
++		}
++		c := &kiroCaptureClient{}
++		rpc := rpcPluginAdapter{id: manager, client: c}
++		v := 0.125
++		r := pluginapi.UsageRecord{Provider: "kiro4cpa", Model: req.Model, Stream: stream, Detail: pluginapi.UsageDetail{Measurements: pluginapi.UsageMeasurementsPtr([]pluginapi.UsageMeasurement{{Name: "kiro4cpa:credits", Value: &v, Unit: "credits"}})}}
++		if err := rpc.deliverUsage(captured, r); err != nil {
++			t.Fatal(err)
++		}
++		var got struct {
++			Reservation string `json:"credit_manager_reservation_id"`
++			Detail      pluginapi.UsageDetail
++		}
++		if err := json.Unmarshal(c.wire, &got); err != nil || got.Reservation != id || len(got.Detail.MeasurementSlice()) != 1 || *got.Detail.MeasurementSlice()[0].Value != v {
++			t.Fatalf("stream=%v delivery=%s err=%v", stream, c.wire, err)
++		}
++	}
++}
++
++func TestKiroReservationIsolation(t *testing.T) {
++	const manager = "credit-manager"
++	const header = "X-Credit-Manager-Reservation"
++	const id = "0123456789abcdef0123456789abcdef"
++	const key = "credit_manager_reservation_id"
++	base := context.Background()
++	h := http.Header{header: {id}}
++	ctx := bindKiroReservation(base, manager, manager, h)
++	v := 0.04256543548922055
++	rec := pluginapi.UsageRecord{Provider: "kiro4cpa", Model: "claude-opus-5.5", ResponseHeaders: h, Detail: pluginapi.UsageDetail{InputTokens: 42, Measurements: pluginapi.UsageMeasurementsPtr([]pluginapi.UsageMeasurement{{Name: "kiro4cpa:credits", Value: &v, Unit: "credits"}})}}
++	for _, tc := range []struct {
++		name      string
++		ctx       context.Context
++		recipient string
++		want      bool
++	}{
++		{"ok", ctx, manager, true}, {"stream", context.WithoutCancel(ctx), manager, true}, {"no callback", base, manager, false}, {"observer", ctx, "metrics", false}, {"nested", bindKiroReservation(ctx, "other", "other", h), manager, false}, {"wrong owner", bindKiroReservation(base, manager, "other", h), manager, false}, {"forged caller", bindKiroReservation(base, "other", manager, h), manager, false}, {"repeated", bindKiroReservation(base, manager, manager, http.Header{header: {id, id}}), manager, false}, {"folded", bindKiroReservation(base, manager, manager, http.Header{header: {id}, "x-credit-manager-reservation": {id}}), manager, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			wire, err := json.Marshal(kiroUsageDelivery(tc.ctx, tc.recipient, rec))
++			if err != nil {
++				t.Fatal(err)
++			}
++			var obj map[string]json.RawMessage
++			if err = json.Unmarshal(wire, &obj); err != nil {
++				t.Fatal(err)
++			}
++			if _, ok := obj[key]; ok != tc.want || ok && string(obj[key]) != `"`+id+`"` {
++				t.Fatalf("unexpected link: %s", obj[key])
++			}
++			var got pluginapi.UsageRecord
++			if err = json.Unmarshal(wire, &got); err != nil {
++				t.Fatal(err)
++			}
++			if got.Detail.InputTokens != 42 || got.Detail.CacheReadTokens != 0 || len(got.Detail.MeasurementSlice()) != 1 || *got.Detail.MeasurementSlice()[0].Value != v {
++				t.Fatal("altered usage")
++			}
++		})
++	}
++	for _, other := range []pluginapi.UsageRecord{{Provider: "claude", Model: rec.Model}, {Provider: rec.Provider, Model: "claude-sonnet-5-6"}, {Provider: rec.Provider, Model: rec.Model, Failed: true}} {
++		if _, ok := kiroUsageDelivery(ctx, manager, other).(pluginapi.UsageRecord); !ok {
++			t.Fatal("non-target record modified")
++		}
++	}
++}
+diff --git a/internal/pluginhost/rpc_client.go b/internal/pluginhost/rpc_client.go
+index 7b4aafc..f964fd2 100644
+--- a/internal/pluginhost/rpc_client.go
++++ b/internal/pluginhost/rpc_client.go
+@@ -1029,7 +1029,11 @@ func (a *rpcPluginAdapter) deliverUsage(ctx context.Context, record pluginapi.Us
+ 	if a == nil {
+ 		return nil
+ 	}
+-	if _, errCall := callPlugin[rpcEmptyResponse](ctx, a.client, pluginabi.MethodUsageHandle, record); errCall != nil {
++	var delivery any = record
++	if _, binary := asBinary(a.client); !binary {
++		delivery = kiroUsageDelivery(ctx, a.id, record)
++	}
++	if _, errCall := callPlugin[rpcEmptyResponse](ctx, a.client, pluginabi.MethodUsageHandle, delivery); errCall != nil {
+ 		log.Debugf("pluginhost: usage.handle to %s failed: %v", a.id, errCall)
+ 		return errCall
+ 	}
