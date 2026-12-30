@@ -108,6 +108,8 @@
     '免费': { 'zh-TW':'免費', en:'Free', ru:'Бесплатно' },
     '次': { 'zh-TW':'次', en:'req', ru:'вызов.' },
     '未连接': { 'zh-TW':'未連線', en:'Disconnected', ru:'Нет связи' },
+    '今日暂无请求，最近一条在 {time}。': { 'zh-TW':'今日暫無請求，最近一筆在 {time}。', en:'No requests today. The latest one was at {time}.', ru:'Сегодня запросов нет. Последний был {time}.' },
+    '所选时间内没有请求，最近一条在 {time}。': { 'zh-TW':'所選時間內沒有請求，最近一筆在 {time}。', en:'No requests in the selected period. The latest one was at {time}.', ru:'За выбранный период запросов нет. Последний был {time}.' },
     '暂无数据': { 'zh-TW':'暫無資料', en:'No data', ru:'Нет данных' },
     '数据加载失败': { 'zh-TW':'資料載入失敗', en:'Failed to load data', ru:'Не удалось загрузить данные' },
     '图表组件加载失败': { 'zh-TW':'圖表元件載入失敗', en:'Chart library failed to load', ru:'Ошибка загрузки графиков' },
@@ -532,6 +534,7 @@
     usdCnyRate: DEFAULT_USD_CNY_RATE,
     currentTab: 'overview',
     tabLoadSeq: 0,
+    latestHintSeq: {},
     keyLoadSeq: 0,
     modelShareMetric: 'requests',
     modelRankMetric: 'value',
@@ -3094,6 +3097,30 @@
     refreshCustomControl(select);
   }
 
+  // All zeros look like a broken page; say when the latest matching request was.
+  async function showLatestRequestHint(area, empty, filter) {
+    const hint = $(area + 'EmptyHint');
+    const range = $(area + 'RangeFilter').value;
+    const seq = (state.latestHintSeq[area] || 0) + 1;
+    state.latestHintSeq[area] = seq;
+    hint.classList.add('hidden');
+    if (!empty || range === 'all') return;
+    const params = new URLSearchParams({ page: '1', page_size: '1' });
+    Object.entries(filter).forEach(([key, value]) => {
+      if (value !== '' && !['from', 'to', 'limit', 'tz_offset_minutes'].includes(key)) params.set(key, value);
+    });
+    let latest;
+    try {
+      latest = ((await api('GET', 'credit-manager/usage?' + params)).items || [])[0];
+    } catch (_) {
+      return;
+    }
+    if (!latest || seq !== state.latestHintSeq[area]) return;
+    hint.textContent = t(range === 'today' ? '今日暂无请求，最近一条在 {time}。' : '所选时间内没有请求，最近一条在 {time}。')
+      .replace('{time}', new Date(latest.created_at).toLocaleString());
+    hint.classList.remove('hidden');
+  }
+
   function renderOverview(data) {
     const keys = (data.keys || []).filter(key => !key.revoked_at);
     const items = data.recent_usage || [];
@@ -3126,6 +3153,7 @@
     renderOverviewModels(items);
     renderOverviewRank(items);
     requestAnimationFrame(resizeOverviewCharts);
+    showLatestRequestHint('overview', totalReq === 0, filter);
   }
 
   function setKeySearchSource(keys) {
@@ -4995,6 +5023,7 @@
     if (filter.min_cost_micro_usd || filter.max_cost_micro_usd) filterLabels.push('费用范围');
     if (filter.min_tokens || filter.max_tokens) filterLabels.push('Token 范围');
     $('usageFilterState').textContent = filterLabels.length ? filterLabels.join(' · ') : '今日';
+    showLatestRequestHint('usage', totalRequests === 0 && 'by_key' in summary, filter);
 
     $('usageByKey').innerHTML = byKey.length ? '<div class="table-scroll"><table><thead><tr><th>密钥</th><th>请求数</th><th>费用</th><th>输入（含缓存） / 输出</th><th>缓存读 / 写</th><th>总 Token</th></tr></thead><tbody>' +
       byKey.map(x => '<tr><td><div><strong>'+esc(x.label||'(无标签)')+'</strong></div></td><td>'+esc(x.req)+'</td><td title="'+esc(moneyTitle(x.cost))+'">'+esc(formatMoney(x.cost))+'</td><td title="'+esc(tokenTitle(x.inn)+' / '+tokenTitle(x.out))+'">'+esc(formatTokens(x.inn))+' / '+esc(formatTokens(x.out))+'</td><td>'+esc(formatTokens(x.cacheRead))+' / '+esc(formatTokens(x.cacheWrite))+'</td><td>'+esc(formatTokens(x.total))+'</td></tr>').join('') +

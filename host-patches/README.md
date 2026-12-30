@@ -1,6 +1,6 @@
 # CLIProxyAPI 宿主补丁
 
-`cliproxyapi-v8.1.11.patch` 包含三项修改：
+`cliproxyapi.patch` 包含三项修改，已在 v8.1.11、v8.1.40、v8.1.41 上套用并编译通过：
 
 - 把语音会话的用量交给插件。官方版不会这样做。
 - `DISABLE_MANAGEMENT_IP_BAN=true` 时，管理密钥输错多次也不封 IP。
@@ -18,13 +18,14 @@
 ## 编译
 
 ```bash
-git clone --depth 1 --branch v8.1.11 https://github.com/router-for-me/CLIProxyAPI.git
+VERSION=v8.1.41
+git clone --depth 1 --branch $VERSION https://github.com/router-for-me/CLIProxyAPI.git
 cd CLIProxyAPI
-git apply ../host-patches/cliproxyapi-v8.1.11.patch
-CGO_ENABLED=1 go build -ldflags="-s -w -X main.Version=v8.1.11 -X main.Commit=52532d8-magicbyte" -o CLIProxyAPI ./cmd/server
+git apply ../host-patches/cliproxyapi.patch
+CGO_ENABLED=1 go build -ldflags="-s -w -X main.Version=$VERSION -X main.Commit=$(git rev-parse --short=7 HEAD)-magicbyte" -o CLIProxyAPI ./cmd/server
 ```
 
-用编译结果替换官方镜像里的 `/CLIProxyAPI/CLIProxyAPI`。升级到新的官方镜像会丢掉补丁，需要对新版本重新应用并编译。
+用编译结果替换同版本官方镜像里的 `/CLIProxyAPI/CLIProxyAPI`。直接换成新的官方镜像会丢掉补丁，需要对新版本重新套用并编译。
 
 ## 限制
 
